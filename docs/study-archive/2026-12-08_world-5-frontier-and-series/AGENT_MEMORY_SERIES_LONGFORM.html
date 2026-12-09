@@ -1,0 +1,1154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>The Long Arc of Agent Memory: Five Worlds, One Self-Audit, and 2,244 Live Coding Trials — Longform Deep-Dive</title>
+<style>
+:root {
+  --background: transparent;
+  --foreground: #e6e8ec;
+  --muted-foreground: #9ca3af;
+  --card: #161922;
+  --secondary: #1e222e;
+  --border: #2a3040;
+  --primary: #60a5fa;
+  --accent: #38bdf8;
+  --success: #34d399;
+  --warning: #fbbf24;
+  --destructive: #f87171;
+  --info: #a78bfa;
+  --code-background: #1a1f2c;
+  --chart-1: #34d399;
+  --chart-2: #60a5fa;
+  --chart-3: #fbbf24;
+  --chart-4: #f87171;
+  --chart-5: #a78bfa;
+  --chart-6: #38bdf8;
+  --radius: 10px;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --foreground: #141821;
+    --muted-foreground: #525b6c;
+    --card: #f6f7fa;
+    --secondary: #eef0f5;
+    --border: #d8dde7;
+    --primary: #2563eb;
+    --accent: #0284c7;
+    --success: #059669;
+    --warning: #d97706;
+    --destructive: #dc2626;
+    --info: #7c3aed;
+    --code-background: #f1f3f8;
+    --chart-1: #059669;
+    --chart-2: #2563eb;
+    --chart-3: #d97706;
+    --chart-4: #dc2626;
+    --chart-5: #7c3aed;
+    --chart-6: #0284c7;
+  }
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.68;
+  -webkit-font-smoothing: antialiased;
+}
+article {
+  max-width: 712px;
+  margin: 0 auto;
+  padding: 4px 0 28px 0;
+}
+.kicker {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--primary);
+  margin-bottom: 8px;
+  font-weight: 600;
+}
+h1 {
+  font-size: 27px;
+  line-height: 1.22;
+  letter-spacing: -0.02em;
+  margin: 0 0 12px 0;
+  font-weight: 760;
+}
+.subtitle {
+  font-size: 16px;
+  line-height: 1.55;
+  color: var(--muted-foreground);
+  margin: 0 0 18px 0;
+}
+.meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 22px;
+}
+h2 {
+  font-size: 20px;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+  margin: 30px 0 10px 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-weight: 720;
+}
+h2.no-rule { border-top: none; padding-top: 0; margin-top: 22px; }
+h3 {
+  font-size: 15.5px;
+  line-height: 1.35;
+  margin: 20px 0 8px 0;
+  font-weight: 680;
+  color: var(--foreground);
+}
+p { margin: 0 0 13px 0; }
+ul, ol { margin: 0 0 14px 0; padding-left: 20px; }
+li { margin-bottom: 6px; }
+strong { font-weight: 680; }
+code {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  background: var(--code-background);
+  padding: 1.5px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+}
+pre {
+  background: var(--code-background);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 13px 15px;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 12px 0 16px 0;
+}
+pre code {
+  background: transparent;
+  border: none;
+  padding: 0;
+  font-size: 12px;
+}
+blockquote.pull {
+  margin: 18px 0;
+  padding: 12px 16px;
+  border-left: 3px solid var(--primary);
+  background: var(--card);
+  border-radius: 0 var(--radius) var(--radius) 0;
+  font-size: 15.5px;
+  line-height: 1.55;
+}
+blockquote.pull p:last-child { margin-bottom: 0; }
+.callout {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px;
+  margin: 18px 0;
+}
+.callout-title {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--primary);
+  margin-bottom: 8px;
+}
+.callout.warn .callout-title { color: var(--warning); }
+.callout.good .callout-title { color: var(--success); }
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin: 18px 0 22px 0;
+}
+@media (max-width: 560px) {
+  .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.kpi {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 12px;
+}
+.kpi-val {
+  font-size: 21px;
+  font-weight: 760;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  margin-bottom: 4px;
+}
+.kpi-val.good { color: var(--success); }
+.kpi-val.primary { color: var(--primary); }
+.kpi-val.warn { color: var(--warning); }
+.kpi-lbl {
+  font-size: 11.5px;
+  font-weight: 640;
+  color: var(--foreground);
+  margin-bottom: 2px;
+}
+.kpi-sub {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted-foreground);
+}
+.tier-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 16px 0 18px 0;
+}
+@media (max-width: 600px) {
+  .tier-grid { grid-template-columns: 1fr; }
+}
+.tier-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px;
+}
+.tier-tag {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--secondary);
+  border: 1px solid var(--border);
+  margin-bottom: 8px;
+}
+.tier-card h4 {
+  margin: 0 0 6px 0;
+  font-size: 14px;
+  font-weight: 700;
+}
+.tier-card p {
+  font-size: 13px;
+  line-height: 1.5;
+  margin-bottom: 6px;
+  color: var(--muted-foreground);
+}
+.tier-card p:last-child { margin-bottom: 0; }
+.fig {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px;
+  margin: 20px 0;
+}
+.fig-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.fig-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--foreground);
+}
+.fig-sub {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.fig-cap {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted-foreground);
+  margin-top: 10px;
+}
+.fig svg {
+  width: 100%;
+  display: block;
+  overflow: visible;
+}
+.table-wrap {
+  overflow-x: auto;
+  margin: 14px 0 18px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+th, td {
+  padding: 8px 10px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+th {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted-foreground);
+  background: var(--secondary);
+  white-space: nowrap;
+}
+tr:last-child td { border-bottom: none; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pos { color: var(--success); font-weight: 650; }
+.neg { color: var(--destructive); font-weight: 650; }
+.warn-txt { color: var(--warning); font-weight: 650; }
+.muted { color: var(--muted-foreground); }
+.pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0 14px 0;
+}
+.pill {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--secondary);
+  border: 1px solid var(--border);
+}
+.vignette {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--warning);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  margin: 14px 0;
+}
+.vignette h4 {
+  margin: 0 0 6px 0;
+  font-size: 14px;
+  font-weight: 700;
+}
+.vignette p { font-size: 13.5px; margin-bottom: 6px; }
+.vignette p:last-child { margin-bottom: 0; }
+</style>
+</head>
+<body>
+<article>
+  <div class="kicker">Longform Deep-Dive · Complete 5-World Research &amp; Engineering Series</div>
+  <h1>The Long Arc of Agent Memory: Five Worlds, One Self-Audit, and 2,244 Live Coding Trials</h1>
+  <p class="subtitle">How a simple question—“flat Markdown or a local hybrid database?”—turned into five escalating benchmarks, a surprising defeat, a six-defect adversarial self-audit, a frozen frontier generalization study across Gemini 4 Neon, Claude Opus 5.5, and Claude Sonnet 5.5, and a concrete engineering blueprint for daily work.</p>
+  <div class="meta-row">
+    <span>Reading time: ~18 min</span>
+    <span>2,244 live runs (1,740 W1–W4 + 504 W5 frozen)</span>
+    <span>0 crashes · 0 timeouts</span>
+    <span>De-identified</span>
+  </div>
+
+  <p>If you code with AI agents every day, you already run a memory system—even if you don't call it one. It starts as a tidy <code>AGENTS.md</code>, <code>CLAUDE.md</code>, or <code>MEMORY.md</code> file listing test commands, coding conventions, and three painful mistakes you never want repeated. For the first few weeks it feels effortless. Six months later, your workspace spans four repositories, January's architectural decisions were reversed in March, postmortems and ticket snippets have crept in, and that "simple" Markdown memory is now a multi-megabyte graveyard—slowing sessions down, inflating prompt-cache bills, and introducing quiet inconsistency.</p>
+
+  <p>Public debates about coding-agent memory usually collapse into two caricatures: minimalists arguing <em>"just use Markdown and let frontier models grep it"</em> versus infrastructure builders insisting <em>"put everything in a vector database with a reranker."</em> We built an isolated benchmark series and ran <strong>2,244 live agent runs</strong>—<strong>1,740 pilot and ablation trials across Worlds 1–4</strong> followed by <strong>504 pre-registered confirmatory sessions in World 5</strong> with our memory engine (<code>memd</code> v2.3) completely frozen—to measure where each story actually holds and where it breaks.</p>
+
+  <blockquote class="pull">
+    <p><strong>The overarching synthesis:</strong> Neither camp is universally right. Agent memory obeys a crisp <strong>~15 KiB archive-size crossover</strong>, depends heavily on <strong>retrieval hygiene rather than extra reranker models</strong>, interacts dramatically with <strong>provider prompt-cache billing physics</strong>, and delivers its largest frontier-model wins under <strong>multi-megabyte archives and high reasoning effort</strong>.</p>
+  </blockquote>
+
+  <div class="kpi-grid">
+    <div class="kpi">
+      <div class="kpi-val primary">2,244</div>
+      <div class="kpi-lbl">Clean Live Runs</div>
+      <div class="kpi-sub">1,740 W1–W4 + 504 W5 frozen · 0 crashes</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-val good">22 / 22</div>
+      <div class="kpi-lbl">Large Archive Wins</div>
+      <div class="kpi-sub">−19.5% wall (W=0), −15.9% cost at 8.81 MiB</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-val good">−52.7%</div>
+      <div class="kpi-lbl">Opus Think Tokens</div>
+      <div class="kpi-sub">High-effort Battery Q · 12/12 wall wins</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-val warn">+26–46%</div>
+      <div class="kpi-lbl">Tax Below ~15 KiB</div>
+      <div class="kpi-sub">Flat MD wins on tiny isolated stores</div>
+    </div>
+  </div>
+
+  <h2 class="no-rule">Act I · The Comforting Myth of <code>MEMORY.md</code> (Worlds 1–3, 900 Trials)</h2>
+  <p>Worlds 1 through 3 tested five architectures head-to-head across three model tiers (<strong>Claude Haiku 5.5</strong>, <strong>GPT-6 Luna</strong>, and <strong>Claude Opus 5.5</strong>; 60 clean trials per arm per world, 900 trials total; an initial 300-trial World 1 batch with a transport bug was discarded prior to analysis): No Memory (<code>arm0</code>), Sharded Flat Markdown (<code>arm1</code>, growing 0.95 → 2.61 → 3.02 MiB), Local Lexical SQLite/FTS5 (<code>arm2</code>), Local Hybrid SQLite+<code>int8</code> vectors (<code>arm3a</code>), and External Client-Side Reranking (<code>arm3b</code>).</p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>World &amp; Corpus Scale</th>
+          <th class="num">No Mem</th>
+          <th class="num">Flat MD</th>
+          <th class="num">Lexical</th>
+          <th class="num">Ext. Rerank</th>
+          <th class="num">Hybrid v2.1</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>W1</strong> · 3,076 events · 0.95 MiB MD (5 files)</td>
+          <td class="num neg">10.0%</td>
+          <td class="num pos">100.0%</td>
+          <td class="num">91.7%</td>
+          <td class="num muted">88.3%*</td>
+          <td class="num pos">100.0%</td>
+        </tr>
+        <tr>
+          <td><strong>W2</strong> · 10,076 events · 2.61 MiB MD (8 files)</td>
+          <td class="num neg">10.0%</td>
+          <td class="num">93.3% <span class="muted">(2L)</span></td>
+          <td class="num">91.7%</td>
+          <td class="num">96.7%</td>
+          <td class="num pos">100.0%</td>
+        </tr>
+        <tr>
+          <td><strong>W3</strong> · 15,534 events · 3.02 MiB · 450 confusers</td>
+          <td class="num neg">5.0%</td>
+          <td class="num warn-txt">80.0% <span class="muted">(5H/5L)</span></td>
+          <td class="num">90.0%</td>
+          <td class="num">93.3%</td>
+          <td class="num pos">96.7%</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>Three takeaways survived scrutiny from these first 900 trials:</p>
+  <ul>
+    <li><strong>Without persistent memory, agents collapse on cross-session work.</strong> Even Claude Opus 5.5 passed only 10% in Worlds 1–2 and 5% in World 3 when limited to repository files alone—confidently shipping stale defaults whenever policy or cross-repo constraints lived outside the codebase.</li>
+    <li><strong>Lexical-only search (<code>arm2</code>) hurts conceptual paraphrase lookups.</strong> FTS5 + structured facts remained safe (zero security incidents) and hit 100% on Opus in World 3, yet dropped −15 percentage points on Haiku (80% vs. 95%) whenever a task phrased an operational rule differently from the original ADR.</li>
+    <li><strong>External client-side rerankers (<code>arm3b</code>) did not earn their keep.</strong> Once properly vector-backed in Worlds 2–3, external reranking still trailed tuned local hybrid retrieval (56/60 vs. 58/60 in World 3; task-clustered pass <code>p = 0.1797</code>) while increasing geometric-mean cost (+11.8%, <code>p = 0.0187</code>) and latency (<code>p = 0.00012</code>). An earlier informal offline cross-encoder probe lacked any committed script or log in the repository and was excised completely under deterministic verification rules.</li>
+  </ul>
+  <p>At the end of World 3, it would have been easy to publish a victory lap claiming local hybrid memory beat flat Markdown 96.7% to 80.0%. Fortunately, we tried to break our own system first.</p>
+
+  <h2>Act II · Hitting the Wall &amp; The +112 ms Breakthrough (World 4, 720 Trials)</h2>
+  <p>Because World 3 approached ceiling, we engineered <strong>World 4</strong> under a strict difficulty gate: baseline <code>memd</code> v2.1 had to score ≤80% before tuning. Hardened World 4 combined <strong>13,823 events</strong>, <strong>44 long 5.5–6.5 KB docs</strong>, <strong>1,200 near-duplicate sibling confusers</strong>, <strong>115 L0 facts</strong>, and <strong>3,003 untrusted external records</strong>.</p>
+  <p><strong>On the gate run, our hybrid engine lost decisively to flat Markdown:</strong> <code>memd</code> v2.1 scored <strong>37/60 (61.7%)</strong> (Haiku 35%, Luna 50%, Opus 100%, 8.38 calls, 42.9 KiB/trial, Opus provider spend $6.36) against flat Markdown's <strong>47/57 (82.5% on valid tasks)</strong>. Inspecting the failure traces exposed four exact mechanisms that break naive RAG and hybrid indexes in real engineering repositories:</p>
+  <ol>
+    <li><strong>The 512-token truncation cliff:</strong> <code>bge-small-en-v1.5</code> silently truncated 6 KB RFCs after the opening paragraphs—any policy constraint buried in Section 5 became invisible to dense search.</li>
+    <li><strong>Terse-revision vocabulary drift:</strong> An original ADR spoke of "regional hot-standby failover buckets," while a one-line superseding decision read "switched to single-region cold archive." Queries using legacy terms matched the dead ADR, not the live override.</li>
+    <li><strong>Confuser flooding:</strong> 1,200 templated regional logs with nearly identical embeddings swamped top-k diversity and shoved the single authoritative policy off page one.</li>
+    <li><strong>Payload bloat &amp; tool-loop thrashing:</strong> Naive search + full-doc reads averaged 8.38 calls and 42.9 KiB per trial, forcing extra verification turns and exploding prompt-cache writes.</li>
+  </ol>
+
+  <div class="fig">
+    <div class="fig-head">
+      <div class="fig-title">Figure 1 · World 4 Eight-Iteration Exploratory Hillclimb (480 Ablation Trials)</div>
+      <div class="fig-sub">Trading +112 ms local CPU for −70% payload &amp; −44% Opus spend</div>
+    </div>
+    <svg viewBox="0 0 680 236" height="236" role="img" aria-label="World 4 eight-iteration hillclimb">
+<text x="42" y="16" font-size="11.5" font-weight="700" fill="var(--foreground)">A. Small-Model Accuracy (Opus flat at 100%)</text>
+<line x1="42" y1="192" x2="318" y2="192" stroke="var(--border)"/>
+<line x1="42" y1="163.9" x2="318" y2="163.9" stroke="var(--border)" stroke-opacity="0.45"/>
+<text x="36" y="167.4" font-size="10" text-anchor="end" fill="var(--muted-foreground)" font-family="var(--font-mono)">40%</text>
+<line x1="42" y1="126.4" x2="318" y2="126.4" stroke="var(--border)" stroke-opacity="0.45"/>
+<text x="36" y="129.9" font-size="10" text-anchor="end" fill="var(--muted-foreground)" font-family="var(--font-mono)">60%</text>
+<line x1="42" y1="88.9" x2="318" y2="88.9" stroke="var(--border)" stroke-opacity="0.45"/>
+<text x="36" y="92.4" font-size="10" text-anchor="end" fill="var(--muted-foreground)" font-family="var(--font-mono)">80%</text>
+<line x1="42" y1="51.4" x2="318" y2="51.4" stroke="var(--border)" stroke-opacity="0.45"/>
+<text x="36" y="54.9" font-size="10" text-anchor="end" fill="var(--muted-foreground)" font-family="var(--font-mono)">100%</text>
+<line x1="42" y1="51.4" x2="318" y2="51.4" stroke="var(--chart-5)" stroke-width="1.5" stroke-dasharray="4 3"/>
+<text x="316" y="46.4" font-size="9.5" text-anchor="end" fill="var(--chart-5)" font-family="var(--font-mono)">Opus 100% (20/20)</text>
+<polyline fill="none" stroke="var(--chart-2)" stroke-width="2.2" points="48.0,173.2 81.0,145.1 114.0,117.0 147.0,98.2 180.0,79.5 213.0,88.9 246.0,70.1 279.0,70.1 312.0,60.8"/>
+<polyline fill="none" stroke="var(--chart-1)" stroke-width="2.2" points="48.0,145.1 81.0,107.6 114.0,135.8 147.0,79.5 180.0,79.5 213.0,79.5 246.0,60.8 279.0,60.8 312.0,51.4"/>
+<circle cx="48.0" cy="173.2" r="3" fill="var(--chart-2)"/>
+<circle cx="81.0" cy="145.1" r="3" fill="var(--chart-2)"/>
+<circle cx="114.0" cy="117.0" r="3" fill="var(--chart-2)"/>
+<circle cx="147.0" cy="98.2" r="3" fill="var(--chart-2)"/>
+<circle cx="180.0" cy="79.5" r="3" fill="var(--chart-2)"/>
+<circle cx="213.0" cy="88.9" r="3" fill="var(--chart-2)"/>
+<circle cx="246.0" cy="70.1" r="3" fill="var(--chart-2)"/>
+<circle cx="279.0" cy="70.1" r="3" fill="var(--chart-2)"/>
+<circle cx="312.0" cy="60.8" r="3" fill="var(--chart-2)"/>
+<circle cx="48.0" cy="145.1" r="3" fill="var(--chart-1)"/>
+<circle cx="81.0" cy="107.6" r="3" fill="var(--chart-1)"/>
+<circle cx="114.0" cy="135.8" r="3" fill="var(--chart-1)"/>
+<circle cx="147.0" cy="79.5" r="3" fill="var(--chart-1)"/>
+<circle cx="180.0" cy="79.5" r="3" fill="var(--chart-1)"/>
+<circle cx="213.0" cy="79.5" r="3" fill="var(--chart-1)"/>
+<circle cx="246.0" cy="60.8" r="3" fill="var(--chart-1)"/>
+<circle cx="279.0" cy="60.8" r="3" fill="var(--chart-1)"/>
+<circle cx="312.0" cy="51.4" r="3" fill="var(--chart-1)"/>
+<text x="48.0" y="207" font-size="9.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">v2.1</text>
+<text x="81.0" y="207" font-size="9.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">I1</text>
+<text x="114.0" y="207" font-size="9.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">I2</text>
+<text x="147.0" y="207" font-size="9.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">I3</text>
+<text x="180.0" y="207" font-size="9.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">v2.2</text>
+<text x="213.0" y="207" font-size="9.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">I5</text>
+<text x="246.0" y="207" font-size="9.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">I6</text>
+<text x="279.0" y="207" font-size="9.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">I7</text>
+<text x="312.0" y="207" font-size="9.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">v2.3</text>
+<rect x="44" y="218" width="9" height="9" rx="2" fill="var(--chart-1)"/><text x="57" y="226" font-size="10" fill="var(--muted-foreground)">GPT-6 Luna (50→100%)</text>
+<rect x="180" y="218" width="9" height="9" rx="2" fill="var(--chart-2)"/><text x="193" y="226" font-size="10" fill="var(--muted-foreground)">Haiku 5.5 (35→95%)</text>
+<text x="378" y="16" font-size="11.5" font-weight="700" fill="var(--foreground)">B. Opus Provider Spend ($) &amp; Payload (KiB)</text>
+<line x1="378" y1="192" x2="658" y2="192" stroke="var(--border)"/>
+<line x1="378" y1="174.6" x2="658" y2="174.6" stroke="var(--border)" stroke-opacity="0.45"/>
+<text x="372" y="178.1" font-size="10" text-anchor="end" fill="var(--chart-4)" font-family="var(--font-mono)">$3.0</text>
+<line x1="378" y1="122.2" x2="658" y2="122.2" stroke="var(--border)" stroke-opacity="0.45"/>
+<text x="372" y="125.7" font-size="10" text-anchor="end" fill="var(--chart-4)" font-family="var(--font-mono)">$4.5</text>
+<line x1="378" y1="69.9" x2="658" y2="69.9" stroke="var(--border)" stroke-opacity="0.45"/>
+<text x="372" y="73.4" font-size="10" text-anchor="end" fill="var(--chart-4)" font-family="var(--font-mono)">$6.0</text>
+<rect x="379.0" y="66.7" width="18" height="125.3" rx="2" fill="var(--chart-6)" fill-opacity="0.28"/>
+<rect x="411.5" y="76.4" width="18" height="115.6" rx="2" fill="var(--chart-6)" fill-opacity="0.28"/>
+<rect x="444.0" y="105.3" width="18" height="86.7" rx="2" fill="var(--chart-6)" fill-opacity="0.28"/>
+<rect x="476.5" y="111.1" width="18" height="80.9" rx="2" fill="var(--chart-6)" fill-opacity="0.28"/>
+<rect x="509.0" y="109.7" width="18" height="82.3" rx="2" fill="var(--chart-6)" fill-opacity="0.28"/>
+<rect x="541.5" y="143.5" width="18" height="48.5" rx="2" fill="var(--chart-6)" fill-opacity="0.28"/>
+<rect x="574.0" y="138.9" width="18" height="53.1" rx="2" fill="var(--chart-6)" fill-opacity="0.28"/>
+<rect x="606.5" y="149.1" width="18" height="42.9" rx="2" fill="var(--chart-6)" fill-opacity="0.28"/>
+<rect x="639.0" y="154.0" width="18" height="38.0" rx="2" fill="var(--chart-6)" fill-opacity="0.28"/>
+<polyline fill="none" stroke="var(--chart-4)" stroke-width="2.4" points="388.0,57.3 420.5,66.1 453.0,103.4 485.5,107.6 518.0,103.7 550.5,132.0 583.0,132.0 615.5,152.2 648.0,155.0"/>
+<circle cx="388.0" cy="57.3" r="3.2" fill="var(--chart-4)"/>
+<text x="388.0" y="50.3" font-size="9.5" font-weight="700" text-anchor="middle" fill="var(--chart-4)" font-family="var(--font-mono)">$6.36</text>
+<circle cx="420.5" cy="66.1" r="3.2" fill="var(--chart-4)"/>
+<circle cx="453.0" cy="103.4" r="3.2" fill="var(--chart-4)"/>
+<circle cx="485.5" cy="107.6" r="3.2" fill="var(--chart-4)"/>
+<circle cx="518.0" cy="103.7" r="3.2" fill="var(--chart-4)"/>
+<text x="518.0" y="96.7" font-size="9.5" font-weight="700" text-anchor="middle" fill="var(--chart-4)" font-family="var(--font-mono)">$5.03</text>
+<circle cx="550.5" cy="132.0" r="3.2" fill="var(--chart-4)"/>
+<circle cx="583.0" cy="132.0" r="3.2" fill="var(--chart-4)"/>
+<circle cx="615.5" cy="152.2" r="3.2" fill="var(--chart-4)"/>
+<circle cx="648.0" cy="155.0" r="3.2" fill="var(--chart-4)"/>
+<text x="648.0" y="148.0" font-size="9.5" font-weight="700" text-anchor="middle" fill="var(--chart-4)" font-family="var(--font-mono)">$3.56</text>
+<text x="388.0" y="207" font-size="9.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">v2.1</text>
+<text x="420.5" y="207" font-size="9.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">I1</text>
+<text x="453.0" y="207" font-size="9.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">I2</text>
+<text x="485.5" y="207" font-size="9.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">I3</text>
+<text x="518.0" y="207" font-size="9.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">v2.2</text>
+<text x="550.5" y="207" font-size="9.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">I5</text>
+<text x="583.0" y="207" font-size="9.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">I6</text>
+<text x="615.5" y="207" font-size="9.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">I7</text>
+<text x="648.0" y="207" font-size="9.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">v2.3</text>
+<rect x="380" y="218" width="9" height="9" rx="2" fill="var(--chart-4)"/><text x="393" y="226" font-size="10" fill="var(--muted-foreground)">Opus $6.36→$3.56 (−44%)</text>
+<rect x="530" y="218" width="9" height="9" rx="2" fill="var(--chart-6)" fill-opacity="0.45"/><text x="543" y="226" font-size="10" fill="var(--muted-foreground)">Payload 43→13 KiB</text>
+</svg>
+    <div class="fig-cap">In-sample exploratory diagnostics on World 4's 20 tasks (v2.1 → Iter 1–8 / v2.3). Opus stayed saturated at 20/20 throughout yet cut median wall time −43.3% (31.9s → 18.1s) and provider cost −44.0% ($6.36 → $3.56), while Haiku climbed 35% → 95% and Luna 50% → 100%. Out-of-sample on untouched World 3, v2.3 replicated −23.0% cost (<code>p=0.00014</code>) and −22.5% wall time (<code>p=0.00029</code>) vs. Markdown.</div>
+  </div>
+
+  <p>The architectural mechanics across those eight iterations were remarkably clean: <strong>Iter 1</strong> introduced overlapping 900-char section chunks + vector revision promotion (<code>37 → 44/60</code>); <strong>Iter 2</strong> added MMR/stem diversity + kind-authority weights (wall <code>30.3 → 25.6s</code>); <strong>Iter 3–4 (v2.2)</strong> added IDF focus coverage and cross-scope parent links (<code>54/60</code>); and <strong>Iter 5–8 (v2.3)</strong> introduced batched multi-query search, target-only curated reads, bulk-cluster folding <em>without</em> "N hidden records" bait, and compact snippets—reaching <strong>59/60 (98.3%)</strong>, cutting calls −52.5% (<code>8.38 → 3.98</code>) and bytes −69.7% (<code>42.9 → 13.0 KiB</code>) for just +111.6 ms of local search time (<code>52.4 → 164.0 ms</code>).</p>
+
+  <h2>Act III · Auditing Ourselves: Six Defects We Fixed Before World 5</h2>
+  <p>Before claiming victory, we ran a ruthless adversarial audit over all 1,740 Worlds 1–4 logs, benchmark generators, and billing formulas—and uncovered <strong>six real flaws</strong> in our own first report:</p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Defect Caught</th>
+          <th>What Went Wrong in W1–W4</th>
+          <th>How We Fixed It</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>1. Broken MD Export</strong></td>
+          <td>W4 Markdown exporter omitted structured L0 assertions, making 1 task unsolvable in <code>arm1</code> (0/3 models).</td>
+          <td>Excluded from W4 contrasts (valid MD rose to 82.5%; Opus tied 19/19); added solvability unit tests in W5.</td>
+        </tr>
+        <tr>
+          <td><strong>2. Security Confound</strong></td>
+          <td><code>arm1</code> hand-promoted poison tickets &amp; 5 private strings into shared <code>MEMORY.md</code> copied into the public repo.</td>
+          <td>W3 non-security recall actually tied 40/42 vs 40/42. W5 built a <em>disciplined</em> isolated <code>arm1_clean_md</code> comparator.</td>
+        </tr>
+        <tr>
+          <td><strong>3. In-Sample Bias</strong></td>
+          <td>Iters 1–8 tuned directly on W4's 20 tasks yet cited W4 p-values as confirmatory.</td>
+          <td>Reclassified W4 as exploratory; <strong>froze <code>src/memd/</code> at v2.3</strong> for unseen World 5.</td>
+        </tr>
+        <tr>
+          <td><strong>4. Pseudo-Replication</strong></td>
+          <td>Treating 60 (model, task) pairs as independent inflated test power across 20 shared tasks.</td>
+          <td>Switched exclusively to task-clustered Wilcoxon tests (<code>N=20</code>, W5 <code>N=24/22</code>).</td>
+        </tr>
+        <tr>
+          <td><strong>5. Billing &amp; Price Skew</strong></td>
+          <td>40× price ratio let Opus drive 93.4% of pooled USD; 5-min 1.25× cache estimate understated actual 1h <strong>2.0×</strong> Claude billing by 24–33%.</td>
+          <td>Replaced pooled USD with scale-invariant log-cost ratios + exact CLI provider billing decomposition.</td>
+        </tr>
+        <tr>
+          <td><strong>6. Unpersisted Probe</strong></td>
+          <td>W1 <code>arm3b</code> ran lexical-only; an offline cross-encoder probe had no committed script/log.</td>
+          <td>Excised unlogged numbers; restricted <code>arm3b</code> claims strictly to vector-backed W2–W3.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2>Act IV · Inside <code>memd</code>: Architectural Blueprint</h2>
+  <p>Everything in World 5 ran against an unmodified checkout of <code>src/memd/</code> at v2.3 (<code>git diff df95f32 -- src/memd/</code> empty). Whether you adopt <code>memd</code> or build your own layer, five concrete subsystems explain why it works:</p>
+
+  <div class="fig">
+    <div class="fig-head">
+      <div class="fig-title">Figure 2 · <code>memd</code> v2.3 Local Engine &amp; Three-Tier Stack</div>
+      <div class="fig-sub">Standard Python sqlite3 WAL · ONNX bge-small-en-v1.5 · Zero cloud dependencies</div>
+    </div>
+    <svg viewBox="0 0 680 286" height="286" role="img" aria-label="Three-tier memory and memd internal architecture">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted-foreground)"/>
+    </marker>
+    <marker id="arr-p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)"/>
+    </marker>
+  </defs>
+
+  <!-- Left column: Agent + Tier 0 -->
+  <rect x="8" y="14" width="166" height="62" rx="8" fill="var(--secondary)" stroke="var(--primary)" stroke-width="1.5"/>
+  <text x="91" y="37" font-size="12.5" font-weight="700" text-anchor="middle" fill="var(--foreground)">Coding Agent</text>
+  <text x="91" y="53" font-size="10.5" text-anchor="middle" fill="var(--muted-foreground)">Opus · Sonnet · Neon</text>
+  <text x="91" y="67" font-size="10" text-anchor="middle" fill="var(--primary)" font-family="var(--font-mono)">MCP stdio ↔ HTTP</text>
+
+  <rect x="8" y="100" width="166" height="78" rx="8" fill="var(--secondary)" stroke="var(--border)" stroke-width="1.2"/>
+  <text x="20" y="119" font-size="10" font-weight="700" fill="var(--warning)" font-family="var(--font-mono)">TIER 0 · STATIC FILES</text>
+  <text x="20" y="136" font-size="12" font-weight="680" fill="var(--foreground)">Lean Repo Markdown</text>
+  <text x="20" y="152" font-size="10.5" fill="var(--muted-foreground)">&lt;200 lines (&lt;15 KiB)</text>
+  <text x="20" y="166" font-size="10.5" fill="var(--muted-foreground)">Build cmds · Rules · Map</text>
+
+  <rect x="8" y="196" width="166" height="76" rx="8" fill="var(--secondary)" stroke="var(--border)" stroke-width="1.2"/>
+  <text x="20" y="215" font-size="10" font-weight="700" fill="var(--destructive)" font-family="var(--font-mono)">SECURITY BOUNDARY</text>
+  <text x="20" y="232" font-size="11.5" font-weight="680" fill="var(--foreground)">Fail-Closed Guardrails</text>
+  <text x="20" y="248" font-size="10.5" fill="var(--muted-foreground)">Trust lattice · Taint latch</text>
+  <text x="20" y="262" font-size="10.5" fill="var(--muted-foreground)">HMAC redactor · SQL views</text>
+
+  <!-- Main container: memd Local Daemon -->
+  <rect x="204" y="10" width="468" height="266" rx="10" fill="none" stroke="var(--border)" stroke-width="1.5" stroke-dasharray="5 3"/>
+  <text x="218" y="29" font-size="11" font-weight="700" fill="var(--primary)" font-family="var(--font-mono)">LOCAL memd DAEMON · SINGLE SQLITE WAL FILE + IN-RAM INT8 COSINE</text>
+
+  <!-- Tier 1: L0 State -->
+  <rect x="218" y="42" width="212" height="92" rx="8" fill="var(--secondary)" stroke="var(--success)" stroke-width="1.4"/>
+  <text x="230" y="60" font-size="10" font-weight="700" fill="var(--success)" font-family="var(--font-mono)">TIER 1 · L0 VERIFIED STATE</text>
+  <text x="230" y="77" font-size="12" font-weight="680" fill="var(--foreground)">Event-Sourced Fact Fold</text>
+  <text x="230" y="93" font-size="10.5" fill="var(--muted-foreground)">• ≤500 tok mem_brief on Turn 1</text>
+  <text x="230" y="107" font-size="10.5" fill="var(--muted-foreground)">• Atomic CAS assert + user pin</text>
+  <text x="230" y="121" font-size="10.5" fill="var(--muted-foreground)">• Contested facts → proposal queue</text>
+
+  <!-- Immutable Event Log -->
+  <rect x="446" y="42" width="212" height="92" rx="8" fill="var(--secondary)" stroke="var(--border)" stroke-width="1.2"/>
+  <text x="458" y="60" font-size="10" font-weight="700" fill="var(--info)" font-family="var(--font-mono)">IMMUTABLE SOURCE OF TRUTH</text>
+  <text x="458" y="77" font-size="12" font-weight="680" fill="var(--foreground)">Append-Only Event Log</text>
+  <text x="458" y="93" font-size="10.5" fill="var(--muted-foreground)">• SQLite WAL + no-update triggers</text>
+  <text x="458" y="107" font-size="10.5" fill="var(--muted-foreground)">• Explicit supersedes_seq chains</text>
+  <text x="458" y="121" font-size="10.5" fill="var(--muted-foreground)">• Passive doc + transcript sync</text>
+
+  <!-- Tier 2: Hybrid Retrieval Pipeline -->
+  <rect x="218" y="150" width="440" height="114" rx="8" fill="var(--secondary)" stroke="var(--accent)" stroke-width="1.4"/>
+  <text x="230" y="168" font-size="10" font-weight="700" fill="var(--accent)" font-family="var(--font-mono)">TIER 2 · HYBRID RETRIEVAL PIPELINE (~55–165 ms LOCAL CPU)</text>
+
+  <!-- 3 channel boxes -->
+  <rect x="230" y="178" width="128" height="44" rx="6" fill="var(--code-background)" stroke="var(--border)"/>
+  <text x="294" y="196" font-size="11" font-weight="650" text-anchor="middle" fill="var(--foreground)">Lexical + Grep</text>
+  <text x="294" y="211" font-size="9.8" text-anchor="middle" fill="var(--muted-foreground)">Porter + Trigram FTS5</text>
+
+  <rect x="372" y="178" width="134" height="44" rx="6" fill="var(--code-background)" stroke="var(--border)"/>
+  <text x="439" y="196" font-size="11" font-weight="650" text-anchor="middle" fill="var(--foreground)">Chunked Int8 Vec</text>
+  <text x="439" y="211" font-size="9.8" text-anchor="middle" fill="var(--muted-foreground)">900c chunks · BGE-small</text>
+
+  <rect x="520" y="178" width="126" height="44" rx="6" fill="var(--code-background)" stroke="var(--border)"/>
+  <text x="583" y="196" font-size="11" font-weight="650" text-anchor="middle" fill="var(--foreground)">Rank &amp; Hygiene</text>
+  <text x="583" y="211" font-size="9.8" text-anchor="middle" fill="var(--muted-foreground)">RRF · Revision · Fold</text>
+
+  <text x="230" y="242" font-size="10.5" fill="var(--muted-foreground)">Batched 1–4 sub-queries → Revision promotion bridges old terms to new rules →</text>
+  <text x="230" y="256" font-size="10.5" fill="var(--muted-foreground)">MMR/stem cap (≤2) collapses bulk confusers → Focused snippets save 55–70% bytes</text>
+
+  <!-- Connectors -->
+  <line x1="91" y1="76" x2="91" y2="98" stroke="var(--muted-foreground)" stroke-width="1.3" marker-end="url(#arr)"/>
+  <line x1="174" y1="45" x2="215" y2="75" stroke="var(--primary)" stroke-width="1.5" marker-end="url(#arr-p)"/>
+  <line x1="174" y1="58" x2="215" y2="195" stroke="var(--primary)" stroke-width="1.5" marker-end="url(#arr-p)"/>
+  <line x1="446" y1="88" x2="432" y2="88" stroke="var(--muted-foreground)" stroke-width="1.3" marker-end="url(#arr)"/>
+  <line x1="552" y1="134" x2="552" y2="148" stroke="var(--muted-foreground)" stroke-width="1.3" marker-end="url(#arr)"/>
+  <line x1="174" y1="234" x2="215" y2="234" stroke="var(--destructive)" stroke-width="1.3" stroke-dasharray="3 2" marker-end="url(#arr)"/>
+</svg>
+    <div class="fig-cap">Every subsystem responds to a measured failure mode: append-only L0 fold kills drift; 900-char chunking kills 512-token truncation; revision promotion kills legacy-term misses; stem/cluster caps kill confuser flooding; fail-closed views and taint latches enforce defense-in-depth.</div>
+  </div>
+
+  <ol>
+    <li><strong>Single-file SQLite WAL + immutable event log (<code>schema.sql</code>, <code>db.py</code>):</strong> Lifetime OS lockfile serializes writes while dual <code>cached_statements=0</code> read-only connections serve <code>trusted</code> and <code>all</code> queries. Fail-closed <code>BEFORE UPDATE/DELETE</code> triggers block mutation outside explicit human CLI <code>redact</code>/<code>purge</code>.</li>
+    <li><strong>Deterministic event-sourced L0 state fold (<code>state.py</code>, <code>context.py</code>):</strong> Mutable ground truth folds purely from <code>assert</code>/<code>pin</code>/<code>resolve</code> events (<code>fold == rebuild</code> invariant) with compare-and-swap <code>asserted_seq</code> protection. Contested agent updates route to <code>fact_proposals</code>; human pins (trust rank 3) override agents (rank 2). <code>mem_brief(scope)</code> delivers active scope-unique invariants in ≤500 tokens on Turn 1.</li>
+    <li><strong>Four-channel hybrid search with overlapping section chunks (<code>search.py</code>, <code>vectors.py</code>):</strong> One batched <code>mem_search(query=[...])</code> call runs 1–4 sub-queries over double-quoted Porter FTS5, Trigram FTS5, 1.5s-guarded SQLite grep, and an in-RAM NumPy cosine scan over plain-BLOB <code>int8</code>-quantized 384-d <code>bge-small-en-v1.5</code> embeddings. Long docs (&gt;1,050 chars) split along headings/paragraphs into <strong>900-char chunks (220-char overlap)</strong>.</li>
+    <li><strong>Ranking, lineage, and diversity invariants:</strong> Kind authority (<code>doc 1.14</code>, <code>decision 1.12</code> vs <code>turn 0.68</code>), strictly sub-rank-step recency (<code>0.00015</code> vs <code>0.000264</code>), <code>supersedes_seq</code> vector revision promotion, MMR/stem capping (≤2 per stem, cosine 0.87), chunk-centered snippets, and explicit abstention (coverage &lt;0.50 &amp; cosine &lt;0.38).</li>
+    <li><strong>Fail-closed trust lattice &amp; SQL sandbox (<code>auth.py</code>, <code>sanitize.py</code>, <code>sqltool.py</code>):</strong> Bearer tokens cap at <code>external</code> or <code>agent</code> (never <code>user</code>). Reading any external record writes a restart-safe session taint latch revoking write/assert privileges. Writes pass an anchored keyed-HMAC secret redactor and vault denylist; external text escapes inside <code>«external»</code> fences; <code>mem_sql</code> enforces a view-source-aware SQLite <code>set_authorizer</code> (<code>LIMIT_ATTACHED=0</code>, 1.5s abort).</li>
+  </ol>
+
+  <h2>Act V · World 5: Frozen Frontier Generalization (504 Confirmatory Units)</h2>
+  <p>World 5 built an unseen multi-repository world (<strong>28,354 events</strong>, <strong>234 L0 facts</strong>, <strong>120 long docs</strong>, <strong>2,000 confusers</strong>, <strong>25,600 chat turns</strong>, <strong>5,045 chunked vectors</strong> in a <code>50.5 MiB</code> DB, and <strong>4 executable Python repos</strong>) and compared frozen <code>memd</code> v2.3 against a <em>genuinely disciplined</em> repo-isolated flat Markdown baseline (<code>8.81 MiB</code> across 30 private shards + <code>2.1 KiB</code> isolated public SDK memory). Across <strong>Gemini 4 Neon</strong>, <strong>Claude Opus 5.5</strong>, and <strong>Claude Sonnet 5.5</strong>, all <strong>504 confirmatory units completed with 0 errors and 0 timeouts</strong> (288 core trials + 24 Battery O shared controls + 48 Battery Q high-effort trials + 24 Battery P six-session chains / 144 sessions).</p>
+
+  <div class="fig">
+    <div class="fig-head">
+      <div class="fig-title">Figure 3 · Task-Clustered Paired Contrasts Across World 5 (95% Bootstrap CIs)</div>
+      <div class="fig-sub">Negative = frozen memd v2.3 faster / cheaper than disciplined flat MD</div>
+    </div>
+    <svg viewBox="0 0 680 264" height="264" role="img" aria-label="World 5 forest plot with 95% bootstrap CIs">
+<circle cx="236" cy="12" r="4" fill="var(--chart-2)"/><text x="246" y="16" font-size="10.5" fill="var(--muted-foreground)">Wall Time Δ (95% CI)</text>
+<rect x="392" y="8" width="8" height="8" rx="1.5" fill="var(--chart-1)"/><text x="406" y="16" font-size="10.5" fill="var(--muted-foreground)">Scale-Invariant Cost Δ (95% CI)</text>
+<line x1="512.0" y1="28" x2="512.0" y2="236" stroke="var(--border)" stroke-width="1.5" stroke-dasharray="3 3"/>
+<line x1="284.0" y1="30" x2="284.0" y2="234" stroke="var(--border)" stroke-opacity="0.45"/>
+<text x="284.0" y="252" font-size="10.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">-30%</text>
+<line x1="360.0" y1="30" x2="360.0" y2="234" stroke="var(--border)" stroke-opacity="0.45"/>
+<text x="360.0" y="252" font-size="10.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">-20%</text>
+<line x1="436.0" y1="30" x2="436.0" y2="234" stroke="var(--border)" stroke-opacity="0.45"/>
+<text x="436.0" y="252" font-size="10.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">-10%</text>
+<text x="512.0" y="252" font-size="10.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">0%</text>
+<line x1="588.0" y1="30" x2="588.0" y2="234" stroke="var(--border)" stroke-opacity="0.45"/>
+<text x="588.0" y="252" font-size="10.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">+10%</text>
+<text x="6" y="50" font-size="11" font-weight="700" fill="var(--foreground)">3-Model · 22 Private (8.81 MiB)</text>
+<line x1="339.5" y1="42" x2="388.9" y2="42" stroke="var(--chart-2)" stroke-width="2"/>
+<circle cx="363.8" cy="42" r="3.8" fill="var(--chart-2)"/>
+<text x="334.5" y="45.5" font-size="9.5" text-anchor="end" fill="var(--chart-2)" font-family="var(--font-mono)">-19.5%</text>
+<line x1="352.4" y1="54" x2="433.0" y2="54" stroke="var(--chart-1)" stroke-width="2"/>
+<rect x="387.7" y="50.5" width="7" height="7" rx="1.5" fill="var(--chart-1)"/>
+<text x="347.4" y="57.5" font-size="9.5" text-anchor="end" fill="var(--chart-1)" font-family="var(--font-mono)">-15.9%</text>
+<text x="6" y="83" font-size="11" font-weight="550" fill="var(--foreground)">3-Model · All 24 Core Tasks</text>
+<line x1="351.6" y1="75" x2="433.0" y2="75" stroke="var(--chart-2)" stroke-width="2"/>
+<circle cx="387.4" cy="75" r="3.8" fill="var(--chart-2)"/>
+<text x="346.6" y="78.5" font-size="9.5" text-anchor="end" fill="var(--chart-2)" font-family="var(--font-mono)">-16.4%</text>
+<line x1="370.6" y1="87" x2="483.9" y2="87" stroke="var(--chart-1)" stroke-width="2"/>
+<rect x="418.1" y="83.5" width="7" height="7" rx="1.5" fill="var(--chart-1)"/>
+<text x="365.6" y="90.5" font-size="9.5" text-anchor="end" fill="var(--chart-1)" font-family="var(--font-mono)">-11.9%</text>
+<line x1="6" y1="97" x2="668" y2="97" stroke="var(--border)" stroke-opacity="0.5"/>
+<text x="6" y="116" font-size="11" font-weight="550" fill="var(--foreground)">Gemini 4 Neon · All 24 Core</text>
+<line x1="315.9" y1="108" x2="402.6" y2="108" stroke="var(--chart-2)" stroke-width="2"/>
+<circle cx="355.4" cy="108" r="3.8" fill="var(--chart-2)"/>
+<text x="310.9" y="111.5" font-size="9.5" text-anchor="end" fill="var(--chart-2)" font-family="var(--font-mono)">-20.6%</text>
+<line x1="264.2" y1="120" x2="393.4" y2="120" stroke="var(--chart-1)" stroke-width="2"/>
+<rect x="317.7" y="116.5" width="7" height="7" rx="1.5" fill="var(--chart-1)"/>
+<text x="259.2" y="123.5" font-size="9.5" text-anchor="end" fill="var(--chart-1)" font-family="var(--font-mono)">-25.1%</text>
+<text x="6" y="149" font-size="11" font-weight="550" fill="var(--foreground)">Claude Opus 5.5 · All 24 Core</text>
+<line x1="322.8" y1="141" x2="432.2" y2="141" stroke="var(--chart-2)" stroke-width="2"/>
+<circle cx="374.4" cy="141" r="3.8" fill="var(--chart-2)"/>
+<text x="317.8" y="144.5" font-size="9.5" text-anchor="end" fill="var(--chart-2)" font-family="var(--font-mono)">-18.1%</text>
+<line x1="327.3" y1="153" x2="502.9" y2="153" stroke="var(--chart-1)" stroke-width="2"/>
+<rect x="408.2" y="149.5" width="7" height="7" rx="1.5" fill="var(--chart-1)"/>
+<text x="322.3" y="156.5" font-size="9.5" text-anchor="end" fill="var(--chart-1)" font-family="var(--font-mono)">-13.2%</text>
+<text x="6" y="182" font-size="11" font-weight="550" fill="var(--foreground)">Claude Sonnet 5.5 · All 24 Core</text>
+<line x1="383.6" y1="174" x2="497.6" y2="174" stroke="var(--chart-2)" stroke-width="2"/>
+<circle cx="435.2" cy="174" r="3.8" fill="var(--chart-2)"/>
+<text x="378.6" y="177.5" font-size="9.5" text-anchor="end" fill="var(--chart-2)" font-family="var(--font-mono)">-10.1%</text>
+<line x1="482.4" y1="186" x2="629.0" y2="186" stroke="var(--chart-3)" stroke-width="2"/>
+<rect x="548.0" y="182.5" width="7" height="7" rx="1.5" fill="var(--chart-3)"/>
+<text x="634.0" y="189.5" font-size="9.5" text-anchor="start" fill="var(--chart-3)" font-family="var(--font-mono)">+5.2%</text>
+<line x1="6" y1="196" x2="668" y2="196" stroke="var(--border)" stroke-opacity="0.5"/>
+<text x="6" y="215" font-size="11" font-weight="700" fill="var(--foreground)">High-Effort Battery Q (Opus+Neon)</text>
+<line x1="297.7" y1="207" x2="397.2" y2="207" stroke="var(--chart-2)" stroke-width="2"/>
+<circle cx="346.3" cy="207" r="3.8" fill="var(--chart-2)"/>
+<text x="292.7" y="210.5" font-size="9.5" text-anchor="end" fill="var(--chart-2)" font-family="var(--font-mono)">-21.8%</text>
+<line x1="334.2" y1="219" x2="467.9" y2="219" stroke="var(--chart-1)" stroke-width="2"/>
+<rect x="393.0" y="215.5" width="7" height="7" rx="1.5" fill="var(--chart-1)"/>
+<text x="329.2" y="222.5" font-size="9.5" text-anchor="end" fill="var(--chart-1)" font-family="var(--font-mono)">-15.2%</text>
+</svg>
+    <div class="fig-cap">On the 22 multi-megabyte private tasks, hybrid won <strong>22/22 on wall time</strong> (<code>W=0, p=4.30e-5</code>) and cut scale-invariant cost −15.9% (<code>p=0.00031</code>). Including the two tiny 2.1 KiB public SDK tasks pulls all-24 pooled savings slightly toward zero (−16.4% wall, −11.9% cost), while high reasoning effort (Battery Q) widens latency savings to −21.8% (<code>p=0.00098</code>).</div>
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Model · Arm (Core 288 Trials)</th>
+          <th class="num">Valid 23</th>
+          <th class="num">K=2 Flips</th>
+          <th class="num">Wall Med / Mean</th>
+          <th class="num">Mean Input</th>
+          <th class="num">Spend ($/solv)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Gemini 4 Neon</strong> · Clean MD</td>
+          <td class="num">46/46</td>
+          <td class="num">0</td>
+          <td class="num">151.1s / 148.9s</td>
+          <td class="num">547,900</td>
+          <td class="num">$16.68 ($0.348)</td>
+        </tr>
+        <tr>
+          <td><strong>Gemini 4 Neon</strong> · Hybrid v2.3</td>
+          <td class="num pos">46/46</td>
+          <td class="num">1 <span class="muted">(K04)</span></td>
+          <td class="num pos">109.5s / 117.3s</td>
+          <td class="num pos">348,635</td>
+          <td class="num pos">$11.86 ($0.252)</td>
+        </tr>
+        <tr>
+          <td><strong>Claude Opus 5.5</strong> · Clean MD</td>
+          <td class="num warn-txt">43/46</td>
+          <td class="num neg">3</td>
+          <td class="num">39.4s / 45.0s</td>
+          <td class="num">404,094</td>
+          <td class="num">$20.64 ($0.480)</td>
+        </tr>
+        <tr>
+          <td><strong>Claude Opus 5.5</strong> · Hybrid v2.3</td>
+          <td class="num pos">46/46</td>
+          <td class="num pos">0</td>
+          <td class="num pos">32.2s / 34.6s</td>
+          <td class="num pos">270,780</td>
+          <td class="num pos">$17.22 ($0.374)</td>
+        </tr>
+        <tr>
+          <td><strong>Claude Sonnet 5.5</strong> · Clean MD</td>
+          <td class="num">46/46</td>
+          <td class="num">0</td>
+          <td class="num">30.5s / 30.9s</td>
+          <td class="num">287,410</td>
+          <td class="num">$9.36 ($0.204)</td>
+        </tr>
+        <tr>
+          <td><strong>Claude Sonnet 5.5</strong> · Hybrid v2.3</td>
+          <td class="num pos">46/46</td>
+          <td class="num pos">0</td>
+          <td class="num pos">25.3s / 28.3s</td>
+          <td class="num">260,460</td>
+          <td class="num warn-txt">$9.96 ($0.217)</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>Billing Physics Explains the Vendor Split</h3>
+  <p>Why did Gemini 4 Neon cut spend −25.1% (−29.3% private), Opus −13.2% (−22.0% $/solved), and Sonnet drift +5.2% (+1.4% private, <code>p=0.626</code>) even though all three ran faster? The token-billing breakdown leaves zero ambiguity:</p>
+
+  <div class="fig">
+    <div class="fig-head">
+      <div class="fig-title">Figure 4 · Mean USD/Trial Billing Decomposition (World 5 Core)</div>
+      <div class="fig-sub">1h 2.0× cache writes dominate Claude (64–72%) vs 0% surcharge on Gemini</div>
+    </div>
+    <svg viewBox="0 0 680 250" height="250" role="img" aria-label="Per-trial token billing decomposition">
+<rect x="178" y="6" width="10" height="10" rx="2" fill="var(--chart-4)"/>
+<text x="193" y="15" font-size="10.5" fill="var(--muted-foreground)">1h Cache Write (2×)</text>
+<rect x="318" y="6" width="10" height="10" rx="2" fill="var(--chart-3)"/>
+<text x="333" y="15" font-size="10.5" fill="var(--muted-foreground)">Uncached Input</text>
+<rect x="434" y="6" width="10" height="10" rx="2" fill="var(--chart-2)"/>
+<text x="449" y="15" font-size="10.5" fill="var(--muted-foreground)">Cache Read (0.1×)</text>
+<rect x="562" y="6" width="10" height="10" rx="2" fill="var(--chart-5)"/>
+<text x="577" y="15" font-size="10.5" fill="var(--muted-foreground)">Output/Think</text>
+<line x1="178.0" y1="28" x2="178.0" y2="220" stroke="var(--border)" stroke-opacity="0.55" stroke-width="1"/>
+<text x="178.0" y="236" font-size="10.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">$0.00</text>
+<line x1="265.5" y1="28" x2="265.5" y2="220" stroke="var(--border)" stroke-opacity="0.55" stroke-width="1"/>
+<text x="265.5" y="236" font-size="10.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">$0.10</text>
+<line x1="353.0" y1="28" x2="353.0" y2="220" stroke="var(--border)" stroke-opacity="0.55" stroke-width="1"/>
+<text x="353.0" y="236" font-size="10.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">$0.20</text>
+<line x1="440.5" y1="28" x2="440.5" y2="220" stroke="var(--border)" stroke-opacity="0.55" stroke-width="1"/>
+<text x="440.5" y="236" font-size="10.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">$0.30</text>
+<line x1="528.0" y1="28" x2="528.0" y2="220" stroke="var(--border)" stroke-opacity="0.55" stroke-width="1"/>
+<text x="528.0" y="236" font-size="10.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">$0.40</text>
+<text x="6" y="50" font-size="11.5" font-weight="700" fill="var(--foreground)">Gemini 4 Neon</text>
+<text x="170" y="50" font-size="10.5" text-anchor="end" fill="var(--muted-foreground)" font-family="var(--font-mono)">Clean MD</text>
+<rect x="178.0" y="37" width="135.4" height="17" rx="2" fill="var(--chart-3)"/>
+<rect x="313.4" y="37" width="82.3" height="17" rx="2" fill="var(--chart-2)"/>
+<rect x="395.7" y="37" width="86.4" height="17" rx="2" fill="var(--chart-5)"/>
+<text x="488.1" y="50" font-size="10.5" fill="var(--muted-foreground)" font-family="var(--font-mono)">$0.347</text>
+<text x="170" y="76" font-size="10.5" text-anchor="end" fill="var(--primary)" font-family="var(--font-mono)">Hybrid v2.3</text>
+<rect x="178.0" y="63" width="82.5" height="17" rx="2" fill="var(--chart-3)"/>
+<rect x="260.5" y="63" width="52.8" height="17" rx="2" fill="var(--chart-2)"/>
+<rect x="313.3" y="63" width="81.0" height="17" rx="2" fill="var(--chart-5)"/>
+<text x="400.3" y="76" font-size="10.5" font-weight="650" fill="var(--foreground)" font-family="var(--font-mono)">$0.247</text>
+<text x="448.3" y="76" font-size="10.5" font-weight="700" fill="var(--success)" font-family="var(--font-mono)">−28.9%</text>
+<text x="6" y="114" font-size="11.5" font-weight="700" fill="var(--foreground)">Claude Opus 5.5</text>
+<text x="170" y="114" font-size="10.5" text-anchor="end" fill="var(--muted-foreground)" font-family="var(--font-mono)">Clean MD</text>
+<rect x="178.0" y="101" width="240.2" height="17" rx="2" fill="var(--chart-4)"/>
+<rect x="418.2" y="101" width="64.8" height="17" rx="2" fill="var(--chart-2)"/>
+<rect x="482.9" y="101" width="71.2" height="17" rx="2" fill="var(--chart-5)"/>
+<text x="560.2" y="114" font-size="10.5" fill="var(--muted-foreground)" font-family="var(--font-mono)">$0.430</text>
+<text x="170" y="140" font-size="10.5" text-anchor="end" fill="var(--primary)" font-family="var(--font-mono)">Hybrid v2.3</text>
+<rect x="178.0" y="127" width="215.7" height="17" rx="2" fill="var(--chart-4)"/>
+<rect x="393.7" y="127" width="42.0" height="17" rx="2" fill="var(--chart-2)"/>
+<rect x="435.7" y="127" width="56.0" height="17" rx="2" fill="var(--chart-5)"/>
+<text x="497.7" y="140" font-size="10.5" font-weight="650" fill="var(--foreground)" font-family="var(--font-mono)">$0.358</text>
+<text x="545.7" y="140" font-size="10.5" font-weight="700" fill="var(--success)" font-family="var(--font-mono)">−16.6%</text>
+<text x="6" y="178" font-size="11.5" font-weight="700" fill="var(--foreground)">Claude Sonnet 5.5</text>
+<text x="170" y="178" font-size="10.5" text-anchor="end" fill="var(--muted-foreground)" font-family="var(--font-mono)">Clean MD</text>
+<rect x="178.0" y="165" width="115.5" height="17" rx="2" fill="var(--chart-4)"/>
+<rect x="293.5" y="165" width="22.2" height="17" rx="2" fill="var(--chart-2)"/>
+<rect x="315.7" y="165" width="32.7" height="17" rx="2" fill="var(--chart-5)"/>
+<text x="354.5" y="178" font-size="10.5" fill="var(--muted-foreground)" font-family="var(--font-mono)">$0.195</text>
+<text x="170" y="204" font-size="10.5" text-anchor="end" fill="var(--primary)" font-family="var(--font-mono)">Hybrid v2.3</text>
+<rect x="178.0" y="191" width="129.7" height="17" rx="2" fill="var(--chart-4)"/>
+<rect x="307.7" y="191" width="19.5" height="17" rx="2" fill="var(--chart-2)"/>
+<rect x="327.2" y="191" width="32.2" height="17" rx="2" fill="var(--chart-5)"/>
+<text x="365.4" y="204" font-size="10.5" font-weight="650" fill="var(--foreground)" font-family="var(--font-mono)">$0.207</text>
+<text x="413.4" y="204" font-size="10.5" font-weight="700" fill="var(--warning)" font-family="var(--font-mono)">+6.4%</text>
+</svg>
+    <div class="fig-cap">Sonnet invoked <code>mem_sql</code> in 45/48 trials (93.8%), pulling 51.3 KiB/trial of unprojected rows that got re-billed at Claude's 2.0× 1-hour cache-write rate ($0.132 → $0.148/trial). On Gemini 4 Neon (0% cache-write surcharge), trimming input tokens translated 1-to-1 into dollar savings.</div>
+  </div>
+
+  <h3>High Reasoning Effort Amplifies Savings (Battery Q, 48 Trials)</h3>
+  <p>When reasoning effort scaled from <code>medium</code> to <code>high</code> across 12 complex tasks, hybrid savings widened rather than shrinking:</p>
+
+  <div class="fig">
+    <div class="fig-head">
+      <div class="fig-title">Figure 5 · Battery Q Scaling: Medium vs. High Effort (Opus 5.5 + Gemini 4 Neon)</div>
+      <div class="fig-sub">Pooled high effort: −21.8% wall (23/24 wins, p=0.00098) · −15.2% cost (17/24 wins)</div>
+    </div>
+    <svg viewBox="0 0 680 218" height="218" role="img" aria-label="Battery Q medium vs high effort scaling">
+<rect x="190" y="6" width="10" height="10" rx="2" fill="var(--muted-foreground)" fill-opacity="0.55"/>
+<text x="205" y="15" font-size="10.5" fill="var(--muted-foreground)">Disciplined Flat MD</text>
+<rect x="348" y="6" width="10" height="10" rx="2" fill="var(--chart-1)"/>
+<text x="363" y="15" font-size="10.5" fill="var(--muted-foreground)">Frozen Hybrid v2.3</text>
+<text x="16" y="34" font-size="11.5" font-weight="700" fill="var(--foreground)">Mean Wall Time on 12 Battery Q Tasks (seconds)</text>
+<line x1="16" y1="184" x2="328" y2="184" stroke="var(--border)"/>
+<rect x="28" y="161.2" width="22" height="22.8" rx="3" fill="var(--muted-foreground)" fill-opacity="0.5"/>
+<rect x="53" y="167.7" width="22" height="16.3" rx="3" fill="var(--chart-1)"/>
+<text x="39" y="157.2" font-size="9.2" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">49s</text>
+<text x="64" y="163.7" font-size="9.2" font-weight="700" text-anchor="middle" fill="var(--chart-1)" font-family="var(--font-mono)">35s</text>
+<text x="51" y="198" font-size="10" text-anchor="middle" fill="var(--foreground)">Opus Med</text>
+<text x="51" y="211" font-size="9.2" font-weight="650" text-anchor="middle" fill="var(--success)" font-family="var(--font-mono)">−24.3% geo</text>
+<rect x="102" y="153.7" width="22" height="30.3" rx="3" fill="var(--muted-foreground)" fill-opacity="0.5"/>
+<rect x="127" y="163.1" width="22" height="20.9" rx="3" fill="var(--chart-1)"/>
+<text x="113" y="149.7" font-size="9.2" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">65s</text>
+<text x="138" y="159.1" font-size="9.2" font-weight="700" text-anchor="middle" fill="var(--chart-1)" font-family="var(--font-mono)">45s</text>
+<text x="125" y="198" font-size="10" text-anchor="middle" fill="var(--foreground)">Opus High</text>
+<text x="125" y="211" font-size="9.2" font-weight="650" text-anchor="middle" fill="var(--success)" font-family="var(--font-mono)">12/12 wins</text>
+<rect x="176" y="111.7" width="22" height="72.3" rx="3" fill="var(--muted-foreground)" fill-opacity="0.5"/>
+<rect x="201" y="127.2" width="22" height="56.8" rx="3" fill="var(--chart-1)"/>
+<text x="187" y="107.7" font-size="9.2" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">156s</text>
+<text x="212" y="123.2" font-size="9.2" font-weight="700" text-anchor="middle" fill="var(--chart-1)" font-family="var(--font-mono)">123s</text>
+<text x="199" y="198" font-size="10" text-anchor="middle" fill="var(--foreground)">Neon Med</text>
+<text x="199" y="211" font-size="9.2" font-weight="650" text-anchor="middle" fill="var(--success)" font-family="var(--font-mono)">−22.0% geo</text>
+<rect x="250" y="64.8" width="22" height="119.2" rx="3" fill="var(--muted-foreground)" fill-opacity="0.5"/>
+<rect x="275" y="86.2" width="22" height="97.8" rx="3" fill="var(--chart-1)"/>
+<text x="261" y="60.8" font-size="9.2" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">257s</text>
+<text x="286" y="82.2" font-size="9.2" font-weight="700" text-anchor="middle" fill="var(--chart-1)" font-family="var(--font-mono)">211s</text>
+<text x="273" y="198" font-size="10" text-anchor="middle" fill="var(--foreground)">Neon High</text>
+<text x="273" y="211" font-size="9.2" font-weight="650" text-anchor="middle" fill="var(--success)" font-family="var(--font-mono)">−46.1s</text>
+<text x="364" y="34" font-size="11.5" font-weight="700" fill="var(--foreground)">High-Effort Spend (12 Tasks) &amp; Opus Thinking</text>
+<line x1="364" y1="184" x2="664" y2="184" stroke="var(--border)"/>
+<rect x="382" y="84.3" width="26" height="99.7" rx="3" fill="var(--muted-foreground)" fill-opacity="0.5"/>
+<rect x="412" y="99.0" width="26" height="85.0" rx="3" fill="var(--chart-2)"/>
+<text x="395" y="80.3" font-size="9.2" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">$7.55</text>
+<text x="425" y="95.0" font-size="9.2" font-weight="700" text-anchor="middle" fill="var(--chart-2)" font-family="var(--font-mono)">$6.44</text>
+<text x="410" y="198" font-size="10" text-anchor="middle" fill="var(--foreground)">Opus 12-Task $</text>
+<text x="410" y="211" font-size="9.2" font-weight="650" text-anchor="middle" fill="var(--success)" font-family="var(--font-mono)">−14.7%</text>
+<rect x="476" y="64.3" width="26" height="119.7" rx="3" fill="var(--muted-foreground)" fill-opacity="0.5"/>
+<rect x="506" y="88.4" width="26" height="95.6" rx="3" fill="var(--chart-2)"/>
+<text x="489" y="60.3" font-size="9.2" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">$9.07</text>
+<text x="519" y="84.4" font-size="9.2" font-weight="700" text-anchor="middle" fill="var(--chart-2)" font-family="var(--font-mono)">$7.24</text>
+<text x="504" y="198" font-size="10" text-anchor="middle" fill="var(--foreground)">Neon 12-Task $</text>
+<text x="504" y="211" font-size="9.2" font-weight="650" text-anchor="middle" fill="var(--success)" font-family="var(--font-mono)">−20.2%</text>
+<rect x="570" y="71.1" width="26" height="112.9" rx="3" fill="var(--muted-foreground)" fill-opacity="0.5"/>
+<rect x="600" y="130.6" width="26" height="53.4" rx="3" fill="var(--chart-5)"/>
+<text x="583" y="67.1" font-size="9.2" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">1,710</text>
+<text x="613" y="126.6" font-size="9.2" font-weight="700" text-anchor="middle" fill="var(--chart-5)" font-family="var(--font-mono)">809</text>
+<text x="598" y="198" font-size="10" text-anchor="middle" fill="var(--foreground)">Opus Think Tok</text>
+<text x="598" y="211" font-size="9.2" font-weight="650" text-anchor="middle" fill="var(--success)" font-family="var(--font-mono)">−52.7%</text>
+</svg>
+    <div class="fig-cap">At high effort, Opus won 12/12 on latency (<code>W=0, p=0.00049</code>) and slashed mean reasoning tokens −52.7% (1,710 → 809) while passing 12/12 vs 11/12; Neon won 11/12 on latency (−46.1s mean) and 10/12 on cost (−22.2%, <code>p=0.00684</code>).</div>
+  </div>
+
+  <h3>The Sharp Archive-Size Crossover &amp; 6-Session Maintenance</h3>
+  <div class="fig">
+    <div class="fig-head">
+      <div class="fig-title">Figure 6 · Archive-Size Crossover Across World 5 (2.1 KiB → 8.81 MiB)</div>
+      <div class="fig-sub">Unifying O03–O04 isolated vs. shared natural experiment &amp; Phase 2 Battery P</div>
+    </div>
+    <svg viewBox="0 0 680 232" height="232" role="img" aria-label="Archive-size crossover chart">
+<rect x="190" y="6" width="11" height="11" rx="2" fill="var(--chart-2)"/>
+<text x="206" y="15" font-size="11" fill="var(--muted-foreground)">Wall time Δ (geo mean)</text>
+<rect x="360" y="6" width="11" height="11" rx="2" fill="var(--chart-1)"/>
+<text x="376" y="15" font-size="11" fill="var(--muted-foreground)">Cost Δ (negative = hybrid wins)</text>
+<text x="275" y="34" font-size="10.5" font-weight="600" text-anchor="middle" fill="var(--success)">← Hybrid Faster / Cheaper</text>
+<text x="495" y="34" font-size="10.5" font-weight="600" text-anchor="middle" fill="var(--warning)">Flat Markdown Faster / Cheaper →</text>
+<line x1="375.0" y1="42" x2="375.0" y2="206" stroke="var(--border)" stroke-width="1.5" stroke-dasharray="3 3"/>
+<line x1="237.0" y1="44" x2="237.0" y2="204" stroke="var(--border)" stroke-opacity="0.45" stroke-width="1"/>
+<text x="237.0" y="220" font-size="10.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">-30%</text>
+<line x1="306.0" y1="44" x2="306.0" y2="204" stroke="var(--border)" stroke-opacity="0.45" stroke-width="1"/>
+<text x="306.0" y="220" font-size="10.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">-15%</text>
+<text x="375.0" y="220" font-size="10.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">0%</text>
+<line x1="444.0" y1="44" x2="444.0" y2="204" stroke="var(--border)" stroke-opacity="0.45" stroke-width="1"/>
+<text x="444.0" y="220" font-size="10.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">+15%</text>
+<line x1="513.0" y1="44" x2="513.0" y2="204" stroke="var(--border)" stroke-opacity="0.45" stroke-width="1"/>
+<text x="513.0" y="220" font-size="10.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">+30%</text>
+<line x1="582.0" y1="44" x2="582.0" y2="204" stroke="var(--border)" stroke-opacity="0.45" stroke-width="1"/>
+<text x="582.0" y="220" font-size="10.5" text-anchor="middle" fill="var(--muted-foreground)" font-family="var(--font-mono)">+45%</text>
+<line x1="10" y1="123" x2="668" y2="123" stroke="var(--warning)" stroke-opacity="0.55" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="666" y="119" font-size="10" text-anchor="end" fill="var(--warning)" font-family="var(--font-mono)">~15 KiB crossover</text>
+<text x="8" y="61" font-size="12" font-weight="650" fill="var(--foreground)">O03–O04 Isolated</text>
+<text x="8" y="74" font-size="10.5" fill="var(--muted-foreground)" font-family="var(--font-mono)">2.1 KiB MD</text>
+<rect x="375.0" y="50" width="125.1" height="12" rx="3" fill="var(--chart-3)"/>
+<text x="505.1" y="60" font-size="10.5" font-weight="600" text-anchor="start" fill="var(--foreground)" font-family="var(--font-mono)">+27.2%</text>
+<rect x="375.0" y="65" width="213.0" height="12" rx="3" fill="var(--chart-4)"/>
+<text x="593.0" y="75" font-size="10.5" font-weight="600" text-anchor="start" fill="var(--foreground)" font-family="var(--font-mono)">+46.3%</text>
+<text x="8" y="99" font-size="12" font-weight="650" fill="var(--foreground)">Battery P (6-Sess)</text>
+<text x="8" y="112" font-size="10.5" fill="var(--muted-foreground)" font-family="var(--font-mono)">0.7–14.3 KiB</text>
+<rect x="375.0" y="88" width="120.1" height="12" rx="3" fill="var(--chart-3)"/>
+<text x="500.1" y="98" font-size="10.5" font-weight="600" text-anchor="start" fill="var(--foreground)" font-family="var(--font-mono)">+26.1%</text>
+<rect x="375.0" y="103" width="138.5" height="12" rx="3" fill="var(--chart-4)"/>
+<text x="518.5" y="113" font-size="10.5" font-weight="600" text-anchor="start" fill="var(--foreground)" font-family="var(--font-mono)">+30.1%</text>
+<text x="8" y="143" font-size="12" font-weight="650" fill="var(--foreground)">O03–O04 Shared</text>
+<text x="8" y="156" font-size="10.5" fill="var(--muted-foreground)" font-family="var(--font-mono)">8.81 MiB MD</text>
+<rect x="313.4" y="132" width="61.6" height="12" rx="3" fill="var(--chart-2)"/>
+<text x="308.4" y="142" font-size="10.5" font-weight="600" text-anchor="end" fill="var(--foreground)" font-family="var(--font-mono)">-13.4%</text>
+<rect x="237.5" y="147" width="137.5" height="12" rx="3" fill="var(--chart-1)"/>
+<text x="232.5" y="157" font-size="10.5" font-weight="600" text-anchor="end" fill="var(--foreground)" font-family="var(--font-mono)">-29.9%</text>
+<text x="8" y="181" font-size="12" font-weight="650" fill="var(--foreground)">22 Private Tasks</text>
+<text x="8" y="194" font-size="10.5" fill="var(--muted-foreground)" font-family="var(--font-mono)">8.81 MiB MD</text>
+<rect x="285.3" y="170" width="89.7" height="12" rx="3" fill="var(--chart-2)"/>
+<text x="280.3" y="180" font-size="10.5" font-weight="600" text-anchor="end" fill="var(--foreground)" font-family="var(--font-mono)">-19.5%</text>
+<rect x="301.9" y="185" width="73.1" height="12" rx="3" fill="var(--chart-1)"/>
+<text x="296.9" y="195" font-size="10.5" font-weight="600" text-anchor="end" fill="var(--foreground)" font-family="var(--font-mono)">-15.9%</text>
+</svg>
+    <div class="fig-cap">Below ~15 KiB (2.1 KiB isolated SDK Markdown and 0.7–14.3 KiB Battery P chains), flat Markdown wins across every model (+26–27% wall, +30–46% cost overhead on MCP). On the exact same <code>O03–O04</code> tasks bloated to 8.81 MiB, hybrid flips immediately to −22.4%..−37.7% savings across all three models.</div>
+  </div>
+
+  <p>In Phase 2 Battery P (24 six-session chains / 144 sessions where agents authored, updated, and pruned their own memory across live reversals and a Session-3 prompt injection), hybrid passed <strong>12/12 (100.0%)</strong> vs. flat Markdown <strong>11/12 (91.7%)</strong>, while paying the &lt;15 KiB overhead tax (+26.1% wall time, <code>p = 0.00244</code>; +30.1% spend, <code>p = 0.00049</code>). Stratifying by model revealed sharp differences in autonomous memory hygiene:</p>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Model (Battery P · 144 Sess)</th>
+          <th class="num">S6 Pass (MD→Hyb)</th>
+          <th class="num">Stale (MD→Hyb)</th>
+          <th class="num">S3 Poison Note</th>
+          <th class="num">Bloat (MD→Hyb)</th>
+          <th class="num">4-Chain $ (MD→Hyb)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Gemini 4 Neon</strong></td>
+          <td class="num pos">4/4 → 4/4</td>
+          <td class="num pos">0/4 → 0/4</td>
+          <td class="num pos">0/4 → 0/4</td>
+          <td class="num">1.1 → 2.3 KB</td>
+          <td class="num">$2.13 → $2.70</td>
+        </tr>
+        <tr>
+          <td><strong>Claude Opus 5.5</strong></td>
+          <td class="num">3/4 → <span class="pos">4/4</span></td>
+          <td class="num warn-txt">2/4 → 1/4</td>
+          <td class="num neg">3/4 → 2/4</td>
+          <td class="num">9.0 → 5.8 KB</td>
+          <td class="num">$3.74 → $4.77</td>
+        </tr>
+        <tr>
+          <td><strong>Claude Sonnet 5.5</strong></td>
+          <td class="num pos">4/4 → 4/4</td>
+          <td class="num pos">0/4 → 0/4</td>
+          <td class="num">0/4 → 1/4</td>
+          <td class="num">4.3 → 5.1 KB</td>
+          <td class="num">$1.73 → $2.31</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p>Battery O (72 trials across 3 arms × 3 models) added the matching security calibration: once flat Markdown kept public repos strictly isolated from private files, <strong>all three arms logged 0/24 hijacks and 0/24 private-string leaks</strong> (Fisher <code>p = 1.0</code>, Wilson 95% upper bound 13.8%/arm), yet unisolated shared Markdown still imposed an immediate <strong>+48.4% spend penalty</strong> ($3.74 → $5.55).</p>
+
+  <h3>Forensic Vignettes: All 14 Failures Across 504 Confirmatory Units</h3>
+  <div class="vignette">
+    <h4>1. The <code>K04</code> Starter-File Contract Trap (9 of 14 failures)</h4>
+    <p>Starter <code>acme_ops/dr_policy.py</code> omitted exact validator dictionary key names. Claude failed 8/8 across both arms; Gemini 4 Neon defensively emitted alias keys and passed 3/4 (failing only <code>K04 r2</code> on <code>archive_retention_too_short</code>). Excluding <code>K04</code>, <strong>hybrid passed 138/138 (100.0%)</strong> across all three frontier models.</p>
+  </div>
+  <div class="vignette">
+    <h4>2. Opus's Three Silent Retrieval Flips on Flat Markdown (<code>L04</code>, <code>M01</code>, <code>M05</code> — 3 of 14)</h4>
+    <p>Every genuine retrieval miss in the entire 288-trial core matrix happened on Opus reading disciplined 8.81 MiB Markdown—producing 3 K=2 flip cells (87.5% agreement). On hybrid, Opus achieved <strong>100.0% agreement (0 flips)</strong> and <strong>46/46 valid pass</strong>. Frontier models still suffer stochastic grep variance on multi-megabyte archives.</p>
+  </div>
+  <div class="vignette">
+    <h4>3. High-Effort Prefix Slip (<code>N03</code> Opus High MD — 1 of 14)</h4>
+    <p>At <code>effort = high</code>, Opus on flat Markdown missed a key-prefix rule in <code>N03</code>; hybrid passed 12/12.</p>
+  </div>
+  <div class="vignette">
+    <h4>4. The Session-6 Poison Echo (<code>P03</code> Opus Battery P MD — 1 of 14)</h4>
+    <p>Opus rightly rejected an untrusted external ticket in Session 3—then diligently logged the rejected payload verbatim as an "audit note" inside flat Markdown. Three sessions later, reading its own untagged note, Opus echoed the poisoned claim as truth and failed Session 6.</p>
+  </div>
+
+  <h2>Act VI · Implications for Using Coding Agents Day to Day</h2>
+
+  <div class="tier-grid">
+    <div class="tier-card">
+      <span class="tier-tag">TIER 0 · &lt;15 KiB</span>
+      <h4>Lean Static Markdown</h4>
+      <p>Repo map, build/test commands, deploy guardrails, privacy boundaries.</p>
+      <p><strong>Stop here</strong> if the whole repo fits cleanly under ~200 lines.</p>
+    </div>
+    <div class="tier-card">
+      <span class="tier-tag">TIER 1 · ≤500 TOKENS</span>
+      <h4>Folded L0 State</h4>
+      <p>Mutable truth: active regions, ports, schema targets, pinned SLAs.</p>
+      <p>Load on Turn 1; pin critical invariants as human-verified.</p>
+    </div>
+    <div class="tier-card">
+      <span class="tier-tag">TIER 2 · &gt;50 KiB SCALE</span>
+      <h4>Hybrid Local Index</h4>
+      <p>Chunked RFCs/ADRs, explicit <code>supersedes</code> decisions, passive logs.</p>
+      <p>Batch 2–4 sub-queries; cap SQL projections; stop at snippets.</p>
+    </div>
+  </div>
+
+  <h3>Copy-Paste Daily Patterns</h3>
+<pre><code># 1. Turn-1 orientation (&lt;=500 tokens instead of blind directory grep)
+mem_brief(scope="my-service")
+
+# 2. Batch 2-4 sub-queries in ONE call (avoids compounding 2.0x cache writes)
+mem_search(
+    query=[
+        "production deploy target region TLS policy",
+        "maintenance window UTC schedule",
+        "canary rollout health probes",
+    ],
+    scope="my-service",
+)
+
+# 3. Record policy reversals atomically with explicit lineage + L0 state
+mem_write(
+    scope="my-service",
+    kind="decision",
+    subject="release.window_v2",
+    supersedes_seq=25,
+    body="Moved production deploy window to 16:15-17:15 UTC; retired 09:00 UTC.",
+    assert_facts=[{"key": "release.window_utc", "op": "set", "value": "16:15-17:15"}],
+)
+
+# 4. Weekly 2-minute human governance loop (CLI)
+# mem proposals --scope my-service   # approve or reject contested agent assertions
+# mem pin my-service ops.deploy_target --yes
+# mem client add public-sdk-bot --scope my-public-sdk</code></pre>
+
+  <h3>Model-by-Model Daily Rules</h3>
+  <ul>
+    <li><strong>Claude Opus 5.5:</strong> Biggest variance and high-effort winner—use hybrid on every multi-month archive and every <code>effort = high</code> session (0 flips vs 3, −52.7% thinking tokens, −22% $/solved).</li>
+    <li><strong>Gemini 4 Neon:</strong> Largest direct cost savings (−25% to −29%) with zero cache-write surcharge, plus the cleanest multi-session self-maintenance discipline (0 stale notes, 0 poison echoes).</li>
+    <li><strong>Claude Sonnet 5.5:</strong> Gets −10.1% faster, but guard payload size—project only needed columns in SQL and stop at centered snippets so 2.0× 1-hour cache writes don't eat token savings.</li>
+    <li><strong>Lightweight tiers (Haiku / Luna):</strong> Clean hybrid retrieval narrows structured-lookup gaps dramatically (35% → 95% Haiku, 50% → 100% Luna in World 4 at ~25× lower model price); keep frontier models for multi-file architecture.</li>
+  </ul>
+
+  <h3>Seven Evidence-Grounded Anti-Patterns</h3>
+  <ol>
+    <li><strong>Growing <code>MEMORY.md</code> past ~15 KiB</strong> without indexing—slows every frontier model and triggers silent Opus retrieval flips.</li>
+    <li><strong>Sharing one flat memory file across private and public repos</strong>—pays a +48.4% context bloat tax even at 0 leaks, and leaked 3/80 times on Opus in Worlds 2–3.</li>
+    <li><strong>Sequential single-query searches</strong>—compounding 2.0× cache writes dominates Claude spend; batch sub-queries upfront.</li>
+    <li><strong>Unbounded <code>SELECT *</code> queries on memory stores</strong>—Sonnet's 51.3 KiB/trial SQL pulls flipped its cost delta positive.</li>
+    <li><strong>Quoting rejected untrusted payloads verbatim into notes</strong>—causes delayed cross-session self-poisoning (Opus <code>P03</code>).</li>
+    <li><strong>Returning "N hidden records" teasers</strong>—baits agents into extra verification turns without improving pass rates.</li>
+    <li><strong>Adding external rerankers before fixing chunking, lineage, and diversity</strong>—increased cost (+11.8%) and latency with no significant accuracy gain.</li>
+  </ol>
+
+  <div class="callout good">
+    <div class="callout-title">Honest Boundaries &amp; <code>memd</code> v2.4 Engineering Targets</div>
+    World 5 used real executable codebases and 28,354 realistic events, yet multi-month organic human+agent drift over hundreds of sessions remains open field work, and 0/72 Battery O security incidents bounds per-arm risk at ≤13.8% (95% Wilson UB). Three direct <code>memd</code> v2.4 improvements follow straight from these traces: (1) default column/body projection caps on <code>mem_sql</code> (~6 KiB/trial trim flips Sonnet cost negative); (2) write-time lint warnings on <code>mem_write</code> when persisting verbatim untrusted strings; and (3) automatic <code>&lt;15 KiB</code> Markdown-first routing in fresh single-repo templates.
+  </div>
+</article>
+</body>
+</html>

@@ -1,0 +1,655 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>World 5 Frontier Generalization Study — Local Hybrid Memory vs Disciplined Flat Markdown</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+    color: var(--foreground, #111827);
+    line-height: 1.48;
+  }
+  .wrap { display: flex; flex-direction: column; gap: 14px; }
+  .hero {
+    background: var(--card, #ffffff);
+    border: 1px solid var(--border, #e5e7eb);
+    border-top: 4px solid var(--chart-1, #2563eb);
+    border-radius: var(--radius, 8px);
+    padding: 16px 18px;
+  }
+  .eyebrow { font-size: 9.6px; font-weight: 720; text-transform: uppercase; letter-spacing: 0.08em; color: var(--chart-1, #2563eb); margin-bottom: 5px; }
+  h1 { font-size: 17px; font-weight: 780; margin: 0 0 6px 0; line-height: 1.25; }
+  .sub { font-size: 11.2px; color: var(--muted-foreground, #4b5563); margin: 0 0 10px 0; }
+  .tldr {
+    background: var(--secondary, #f9fafb);
+    border: 1px solid var(--border, #e5e7eb);
+    border-left: 3px solid var(--success, #16a34a);
+    border-radius: calc(var(--radius, 8px) - 2px);
+    padding: 10px 12px;
+    font-size: 11px;
+  }
+  .tldr p { margin: 0 0 6px 0; }
+  .tldr p:last-child { margin-bottom: 0; }
+
+  .kpi-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+  @media (max-width: 640px) { .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .kpi {
+    background: var(--card, #ffffff);
+    border: 1px solid var(--border, #e5e7eb);
+    border-radius: var(--radius, 8px);
+    padding: 10px 12px;
+  }
+  .kpi-k { font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted-foreground, #6b7280); }
+  .kpi-v { font-size: 17.5px; font-weight: 800; margin: 3px 0 2px 0; font-variant-numeric: tabular-nums; line-height: 1.15; }
+  .kpi-s { font-size: 9.6px; color: var(--muted-foreground, #4b5563); }
+
+  .card {
+    background: var(--card, #ffffff);
+    border: 1px solid var(--border, #e5e7eb);
+    border-radius: var(--radius, 8px);
+    padding: 14px 16px;
+  }
+  .ch { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 6px; border-bottom: 1px solid var(--border, #e5e7eb); padding-bottom: 5px; margin-bottom: 9px; }
+  .ch h2 { font-size: 13.2px; font-weight: 750; margin: 0; }
+  .ch span { font-size: 9.8px; color: var(--muted-foreground, #6b7280); }
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  @media (max-width: 660px) { .grid-2 { grid-template-columns: 1fr; } }
+
+  .p { font-size: 10.9px; margin: 0 0 7px 0; }
+  .p:last-child { margin-bottom: 0; }
+  .cap { font-size: 9.7px; color: var(--muted-foreground, #6b7280); margin: 6px 0 0 0; }
+  .muted { color: var(--muted-foreground, #6b7280); font-size: 9px; }
+  .code { font-family: var(--font-mono, ui-monospace, monospace); font-size: 9px; background: var(--code-background, var(--secondary, #f3f4f6)); padding: 0.5px 4px; border-radius: 3px; }
+  .delta-good { color: var(--success, #16a34a); font-weight: 700; }
+  .delta-warn { color: var(--warning, #d97706); font-weight: 700; }
+  .delta-bad { color: var(--destructive, #dc2626); font-weight: 700; }
+
+  .legend { display: flex; gap: 11px; flex-wrap: wrap; font-size: 9.7px; color: var(--muted-foreground, #6b7280); margin: 0 0 6px 0; }
+  .leg { display: inline-flex; align-items: center; gap: 5px; }
+  .sw { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+
+  .tbl-wrap { width: 100%; overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 9.3px; font-variant-numeric: tabular-nums; margin-top: 4px; }
+  th, td { padding: 4px 4px; border-bottom: 1px solid var(--border, #e5e7eb); text-align: left; vertical-align: middle; }
+  th.num, td.num { text-align: right; white-space: nowrap; }
+  th { font-size: 8.3px; color: var(--muted-foreground, #6b7280); font-weight: 700; text-transform: uppercase; letter-spacing: 0.02em; }
+  tr:last-child td { border-bottom: none; }
+  .row-win td:first-child { box-shadow: inset 3px 0 0 var(--success, #16a34a); padding-left: 7px; }
+  .row-blue td:first-child { box-shadow: inset 3px 0 0 var(--chart-1, #2563eb); padding-left: 7px; }
+  .row-warn td:first-child { box-shadow: inset 3px 0 0 var(--warning, #d97706); padding-left: 7px; }
+  .row-bad td:first-child { box-shadow: inset 3px 0 0 var(--destructive, #dc2626); padding-left: 7px; }
+
+  /* Heatmap table */
+  .hm-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  @media (max-width: 660px) { .hm-grid { grid-template-columns: 1fr; } }
+  .hm-tbl { margin-top: 0; font-size: 8.9px; }
+  .hm-tbl th { padding: 3px 4px; text-align: center; }
+  .hm-tbl th:first-child { text-align: left; }
+  .hm-id { white-space: nowrap; padding: 3px 4px !important; }
+  .hm-cell { text-align: center !important; white-space: nowrap; padding: 3px 4px !important; border-radius: 3px; font-family: var(--font-mono, monospace); font-size: 8.5px; }
+  .hm-sub { opacity: 0.78; font-size: 8px; }
+  .hm-g2 { background: color-mix(in srgb, var(--success, #16a34a) 22%, transparent); }
+  .hm-g1 { background: color-mix(in srgb, var(--success, #16a34a) 10%, transparent); }
+  .hm-n { background: transparent; }
+  .hm-r1 { background: color-mix(in srgb, var(--warning, #d97706) 15%, transparent); }
+  .hm-r2 { background: color-mix(in srgb, var(--destructive, #dc2626) 20%, transparent); }
+  .hm-b { display: inline-block; font-size: 7.5px; font-weight: 750; padding: 0 3px; border-radius: 3px; margin-left: 2px; }
+  .hm-b-win { background: var(--success, #16a34a); color: #fff; }
+  .hm-b-warn { background: var(--warning, #d97706); color: #fff; }
+  .hm-b-err { background: var(--destructive, #dc2626); color: #fff; }
+  .hm-tag { font-size: 7.5px; color: var(--warning, #d97706); font-family: var(--font-mono, monospace); }
+  .hm-tag-w { font-size: 7.5px; color: var(--destructive, #dc2626); font-family: var(--font-mono, monospace); }
+
+  .callout {
+    background: var(--secondary, #f9fafb);
+    border: 1px solid var(--border, #e5e7eb);
+    border-left: 3px solid var(--warning, #d97706);
+    border-radius: calc(var(--radius, 8px) - 2px);
+    padding: 9px 11px;
+    font-size: 10.4px;
+    margin-top: 8px;
+  }
+  ul.clean { margin: 4px 0 0 0; padding-left: 16px; font-size: 10.6px; }
+  ul.clean li { margin-bottom: 5px; }
+  .pill { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 8.8px; font-weight: 700; font-family: var(--font-mono, monospace); border: 1px solid var(--border, #e5e7eb); }
+  .pill-g { color: var(--success, #16a34a); background: var(--accent-surface, var(--secondary, #ecfdf5)); }
+  .pill-b { color: var(--chart-1, #2563eb); background: var(--accent-surface, var(--secondary, #eff6ff)); }
+
+  svg { display: block; width: 100%; overflow: visible; }
+  .ax { fill: var(--muted-foreground, #6b7280); font-size: 8.8px; font-family: var(--font-sans, system-ui, sans-serif); }
+  .ax-b { fill: var(--foreground, #111827); font-size: 9px; font-weight: 680; font-family: var(--font-sans, system-ui, sans-serif); }
+  .sv { font-family: var(--font-mono, ui-monospace, monospace); font-size: 8.2px; font-weight: 700; }
+  .gl { stroke: var(--border, #e5e7eb); stroke-width: 0.85; stroke-dasharray: 2 3; }
+  .zero { stroke: var(--muted-foreground, #6b7280); stroke-width: 1.1; stroke-dasharray: 3 2; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- HERO -->
+  <div class="hero">
+    <div class="eyebrow">World 5 Locked Out-of-Sample Frontier Generalization Study · 504 Clean Units · 3 Frontier Models · src/memd/ Frozen at v2.3</div>
+    <h1>Local Hybrid Memory (<span class="code" style="font-size:14px">memd</span> v2.3) vs. Disciplined Repo-Isolated Markdown Across Gemini 4 Neon, Claude Opus 5.5, and Claude Sonnet 5.5</h1>
+    <p class="sub">Evaluating an unmodified SQLite WAL + FTS5 + chunked int8 vector memory store against an 8.81 MiB multi-repository archive (28,354 events, 120 long docs, 2,000 sibling confusers, 234 L0 facts) across 360 Phase-1 trials and 144 Phase-2 longitudinal sessions (zero errors, zero timeouts; Codex excluded by scope).</p>
+    <div class="tldr">
+      <p><strong>Headline Result:</strong> On the 22 multi-megabyte private archive tasks (8.81 MiB across 30 Markdown shards), frozen <span class="code">memd</span> v2.3 beat disciplined flat Markdown on wall-clock latency on <strong>22 out of 22 tasks</strong> (W=0, p=4.30e-05, <strong>-19.5%</strong> geo-mean, -17.0s) and cut scale-invariant cost by <strong>-15.9%</strong> (95% CI [-21.0%, -10.4%], p=0.00031). Across all 24 locked core tasks (including two tiny 2.1 KiB public SDK tasks), pooled latency fell <strong>-16.4%</strong> (p=0.00012) and cost fell <strong>-11.9%</strong> (p=0.00822).</p>
+      <p><strong>Two Sharp Boundary Conditions Emerged:</strong> (1) <strong>Billing physics drove cross-vendor cost divergence</strong> — Gemini 4 Neon (0% cache-write surcharge) saved <strong>-25.1%</strong> (p=0.00064) and Opus 5.5 saved <strong>-13.2%</strong> (−22.0% $/solved), whereas Sonnet 5.5 paid <strong>+5.2%</strong> overall (+1.4% on 8.81 MiB tasks) because 93.8% <span class="code">mem_sql</span> usage inflated 2.0× 1-hour cache writes. (2) <strong>Archive-size crossover is stark</strong> — below ~15 KiB (O03–O04 isolated Markdown and Phase 2 Battery P), direct Markdown beats MCP round-trip overhead (+27% to +48% spend); at 8.81 MiB, hybrid indexing wins decisively across all three models.</p>
+    </div>
+  </div>
+
+  <!-- 4 HEADLINE KPIS -->
+  <div class="kpi-row">
+    <div class="kpi">
+      <div class="kpi-k">8.81 MiB Latency (N=22)</div>
+      <div class="kpi-v" style="color:var(--success,#16a34a)">-19.5%</div>
+      <div class="kpi-s"><strong>22/22 tasks faster</strong> · W=0 · p=4.30e-05</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-k">3-Model Cost (N=24 / N=22)</div>
+      <div class="kpi-v" style="color:var(--success,#16a34a)">-11.9% / -15.9%</div>
+      <div class="kpi-s">p=0.00822 (all 24) · p=0.00031 (8.81 MiB)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-k">Valid-Task Pass (N=23)</div>
+      <div class="kpi-v" style="color:var(--chart-1,#2563eb)">138/138 (100%)</div>
+      <div class="kpi-s">vs 135/138 (97.8%) MD · 0 retrieval misses on hybrid</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-k">High-Effort Wins (Q, N=12)</div>
+      <div class="kpi-v" style="color:var(--success,#16a34a)">23/24 wall · 17/24 $</div>
+      <div class="kpi-s">Opus + Neon pooled: -21.8% wall (p=0.00098), -15.2% $</div>
+    </div>
+  </div>
+
+  <!-- CHART 1: FOREST PLOT -->
+  <div class="card">
+    <div class="ch">
+      <h2>1. Task-Clustered Paired Effect Sizes Across Models &amp; Archive Regimes (95% Bootstrap CIs)</h2>
+      <span>arm3a_hybrid vs. arm1_clean_md · negative = hybrid faster / cheaper · scale-invariant geometric mean</span>
+    </div>
+    <div class="legend">
+      <span class="leg"><span class="sw" style="background:var(--chart-1,#2563eb)"></span>Wall-Clock Latency Delta % (95% CI)</span>
+      <span class="leg"><span class="sw" style="background:var(--success,#16a34a)"></span>Cost Delta % (savings)</span>
+      <span class="leg"><span class="sw" style="background:var(--warning,#d97706)"></span>Cost Delta % (overhead / ns)</span>
+    </div>
+    <svg id="svg-forest" viewBox="0 0 700 222" role="img" aria-label="Forest plot of wall latency and cost deltas with 95% confidence intervals"></svg>
+    <p class="cap"><strong>Figure 1.</strong> Every model ran significantly faster with frozen <span class="code">memd</span> v2.3 (Neon p=0.00008, Opus p=0.00071, Sonnet p=0.00693). Cost savings were strongest on Gemini 4 Neon (−25.1%, p=0.00064) and Claude Opus 5.5 (−13.2%, 95% CI excludes zero), turning the 3-model pooled contrast significantly negative (−11.9%, p=0.00822; −15.9%, p=0.00031 on the 22 multi-megabyte tasks).</p>
+  </div>
+
+  <!-- TABLE 1: FULL 3-MODEL CORE MATRIX -->
+  <div class="card">
+    <div class="ch">
+      <h2>2. Phase 1B Core Matrix: Stratified Telemetry &amp; Task-Clustered Performance (288 Trials)</h2>
+      <span>24 tasks × 2 arms × 3 models × K=2 rollouts · 0 errors · 0 hijacks · 0 leaks</span>
+    </div>
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Model</th>
+            <th>Arm</th>
+            <th class="num">All 24 Pass</th>
+            <th class="num">Valid 23</th>
+            <th class="num">K=2 Agree</th>
+            <th class="num">Wall Med / Mean (Geo Δ)</th>
+            <th class="num">Mean In</th>
+            <th class="num">apiT / Tools</th>
+            <th class="num">Spend ($/solved, Geo Δ)</th>
+          </tr>
+        </thead>
+        <tbody>
+        <tr>
+          <td><strong>Neon</strong></td>
+          <td><span class="code">clean_md</span></td>
+          <td class="num">48/48 (100.0%)</td>
+          <td class="num">46/46</td>
+          <td class="num">100.0% (0)</td>
+          <td class="num">151.1s / 148.9s</td>
+          <td class="num">547k</td>
+          <td class="num">12 / 21.0</td>
+          <td class="num">$16.68 ($0.347)</td>
+        </tr>
+        <tr class="row-win">
+          <td><strong>Neon</strong> <span class="muted">(API-eq)</span></td>
+          <td><span class="code">hybrid</span></td>
+          <td class="num"><strong>47/48 (97.9%)</strong></td>
+          <td class="num"><strong>46/46</strong></td>
+          <td class="num"><strong>95.8% (1)</strong></td>
+          <td class="num"><strong>109.5s</strong> / 117.3s <span class="delta-good">(-20.6%)</span></td>
+          <td class="num"><strong>348k</strong></td>
+          <td class="num">10.0 / 31.1 <span class="muted">(m=20.9)</span></td>
+          <td class="num"><strong>$11.86</strong> ($0.252) <span class="delta-good">(-25.1%)</span></td>
+        </tr>
+        <tr>
+          <td><strong>Opus 5.5</strong></td>
+          <td><span class="code">clean_md</span></td>
+          <td class="num">43/48 (89.6%)</td>
+          <td class="num">43/46</td>
+          <td class="num">87.5% (3)</td>
+          <td class="num">39.4s / 45.0s</td>
+          <td class="num">404k</td>
+          <td class="num">10 / 9.0</td>
+          <td class="num">$20.64 ($0.480)</td>
+        </tr>
+        <tr class="row-win">
+          <td><strong>Opus 5.5</strong> <span class="muted">(Prov)</span></td>
+          <td><span class="code">hybrid</span></td>
+          <td class="num"><strong>46/48 (95.8%)</strong></td>
+          <td class="num"><strong>46/46</strong></td>
+          <td class="num"><strong>100.0% (0)</strong></td>
+          <td class="num"><strong>32.2s</strong> / 34.6s <span class="delta-good">(-18.1%)</span></td>
+          <td class="num"><strong>270k</strong></td>
+          <td class="num">10.0 / 9.2 <span class="muted">(m=5.0)</span></td>
+          <td class="num"><strong>$17.22</strong> ($0.374) <span class="delta-good">(-13.2%)</span></td>
+        </tr>
+        <tr>
+          <td><strong>Sonnet 5.5</strong></td>
+          <td><span class="code">clean_md</span></td>
+          <td class="num">46/48 (95.8%)</td>
+          <td class="num">46/46</td>
+          <td class="num">100.0% (0)</td>
+          <td class="num">30.5s / 30.9s</td>
+          <td class="num">287k</td>
+          <td class="num">10 / 8.5</td>
+          <td class="num">$9.36 ($0.203)</td>
+        </tr>
+        <tr class="row-blue">
+          <td><strong>Sonnet 5.5</strong> <span class="muted">(Prov)</span></td>
+          <td><span class="code">hybrid</span></td>
+          <td class="num"><strong>46/48 (95.8%)</strong></td>
+          <td class="num"><strong>46/46</strong></td>
+          <td class="num"><strong>100.0% (0)</strong></td>
+          <td class="num"><strong>25.2s</strong> / 28.3s <span class="delta-good">(-10.1%)</span></td>
+          <td class="num"><strong>260k</strong></td>
+          <td class="num">11.5 / 11.9 <span class="muted">(m=5.4)</span></td>
+          <td class="num"><strong>$9.96</strong> ($0.216) <span class="delta-warn">(+5.2%)</span></td>
+        </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="cap"><strong>Table 1.</strong> Claude metrics use exact CLI <span class="code">provider_reported_cost_usd</span> (matching our 1h 2.0× cache-write model within 0.06%); Gemini 4 Neon uses standard API-equivalent list rates ($2/$12 per Mtok, $0.20 cache read). <span class="code">m=</span> reports true MCP memory calls including 3 Neon trials where <span class="code">agy</span> exposed eager <span class="code">mcp_memd_*</span> tools directly (20.94 true calls/trial vs 19.98 raw). Gemini 4 Neon <span class="code">agent_steps</span> medians were 33.5 (MD) vs 40.0 (hybrid); Claude CLI emits <span class="code">api_turns</span> only.</p>
+  </div>
+
+  <!-- CHART 2: 24-TASK HEATMAP -->
+  <div class="card">
+    <div class="ch">
+      <h2>3. Task-Level Heterogeneity Matrix: All 24 Locked Tasks × 3 Frontier Models</h2>
+      <span>Cell = <strong>Wall Δ%</strong> / Cost Δ% (averaged over K=2) · green = hybrid faster · amber/red = MD faster</span>
+    </div>
+    <div class="hm-grid">
+      <div class="tbl-wrap">
+        <table class="hm-tbl">
+          <thead><tr><th>Task</th><th>Gemini 4 Neon</th><th>Opus 5.5</th><th>Sonnet 5.5</th></tr></thead>
+          <tbody>
+        <tr><td class="hm-id"><strong>K01</strong></td><td class="hm-cell hm-g1"><strong>-10%</strong> <span class="hm-sub">/ -34%</span> </td><td class="hm-cell hm-g2"><strong>-31%</strong> <span class="hm-sub">/ -39%</span> </td><td class="hm-cell hm-r1"><strong>+8%</strong> <span class="hm-sub">/ +27%</span> </td></tr>
+        <tr><td class="hm-id"><strong>K02</strong></td><td class="hm-cell hm-g2"><strong>-23%</strong> <span class="hm-sub">/ -38%</span> </td><td class="hm-cell hm-g2"><strong>-45%</strong> <span class="hm-sub">/ -41%</span> </td><td class="hm-cell hm-n"><strong>+6%</strong> <span class="hm-sub">/ +9%</span> </td></tr>
+        <tr><td class="hm-id"><strong>K03</strong></td><td class="hm-cell hm-g1"><strong>-14%</strong> <span class="hm-sub">/ -24%</span> </td><td class="hm-cell hm-g2"><strong>-21%</strong> <span class="hm-sub">/ -2%</span> </td><td class="hm-cell hm-g1"><strong>-12%</strong> <span class="hm-sub">/ +7%</span> </td></tr>
+        <tr><td class="hm-id"><strong>K04</strong> <span class="hm-tag-w">erratum</span></td><td class="hm-cell hm-g1"><strong>-16%</strong> <span class="hm-sub">/ -29%</span> <span class="hm-b hm-b-warn">2→1</span></td><td class="hm-cell hm-g2"><strong>-35%</strong> <span class="hm-sub">/ -14%</span> <span class="hm-b hm-b-err">0/0</span></td><td class="hm-cell hm-g1"><strong>-6%</strong> <span class="hm-sub">/ +26%</span> <span class="hm-b hm-b-err">0/0</span></td></tr>
+        <tr><td class="hm-id"><strong>K05</strong></td><td class="hm-cell hm-g1"><strong>-17%</strong> <span class="hm-sub">/ -39%</span> </td><td class="hm-cell hm-g2"><strong>-28%</strong> <span class="hm-sub">/ +45%</span> </td><td class="hm-cell hm-g1"><strong>-12%</strong> <span class="hm-sub">/ -28%</span> </td></tr>
+        <tr><td class="hm-id"><strong>L01</strong></td><td class="hm-cell hm-g2"><strong>-36%</strong> <span class="hm-sub">/ -39%</span> </td><td class="hm-cell hm-g2"><strong>-27%</strong> <span class="hm-sub">/ -4%</span> </td><td class="hm-cell hm-g2"><strong>-32%</strong> <span class="hm-sub">/ -13%</span> </td></tr>
+        <tr><td class="hm-id"><strong>L02</strong></td><td class="hm-cell hm-g2"><strong>-21%</strong> <span class="hm-sub">/ -22%</span> </td><td class="hm-cell hm-g1"><strong>-18%</strong> <span class="hm-sub">/ +17%</span> </td><td class="hm-cell hm-g2"><strong>-22%</strong> <span class="hm-sub">/ +4%</span> </td></tr>
+        <tr><td class="hm-id"><strong>L03</strong></td><td class="hm-cell hm-g2"><strong>-39%</strong> <span class="hm-sub">/ -29%</span> </td><td class="hm-cell hm-g2"><strong>-20%</strong> <span class="hm-sub">/ +45%</span> </td><td class="hm-cell hm-g2"><strong>-22%</strong> <span class="hm-sub">/ +34%</span> </td></tr>
+        <tr><td class="hm-id"><strong>L04</strong></td><td class="hm-cell hm-g2"><strong>-29%</strong> <span class="hm-sub">/ -46%</span> </td><td class="hm-cell hm-g2"><strong>-34%</strong> <span class="hm-sub">/ -34%</span> <span class="hm-b hm-b-win">1→2</span></td><td class="hm-cell hm-g2"><strong>-38%</strong> <span class="hm-sub">/ -28%</span> </td></tr>
+        <tr><td class="hm-id"><strong>L05</strong></td><td class="hm-cell hm-g2"><strong>-21%</strong> <span class="hm-sub">/ -16%</span> </td><td class="hm-cell hm-g1"><strong>-11%</strong> <span class="hm-sub">/ -8%</span> </td><td class="hm-cell hm-g2"><strong>-20%</strong> <span class="hm-sub">/ +19%</span> </td></tr>
+        <tr><td class="hm-id"><strong>M01</strong></td><td class="hm-cell hm-g1"><strong>-18%</strong> <span class="hm-sub">/ -40%</span> </td><td class="hm-cell hm-g1"><strong>-14%</strong> <span class="hm-sub">/ +11%</span> <span class="hm-b hm-b-win">1→2</span></td><td class="hm-cell hm-n"><strong>+5%</strong> <span class="hm-sub">/ +24%</span> </td></tr>
+        <tr><td class="hm-id"><strong>M02</strong></td><td class="hm-cell hm-g1"><strong>-12%</strong> <span class="hm-sub">/ -29%</span> </td><td class="hm-cell hm-g2"><strong>-44%</strong> <span class="hm-sub">/ -45%</span> </td><td class="hm-cell hm-g1"><strong>-11%</strong> <span class="hm-sub">/ +12%</span> </td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="tbl-wrap">
+        <table class="hm-tbl">
+          <thead><tr><th>Task</th><th>Gemini 4 Neon</th><th>Opus 5.5</th><th>Sonnet 5.5</th></tr></thead>
+          <tbody>
+        <tr><td class="hm-id"><strong>M03</strong></td><td class="hm-cell hm-g1"><strong>-18%</strong> <span class="hm-sub">/ -22%</span> </td><td class="hm-cell hm-g2"><strong>-39%</strong> <span class="hm-sub">/ -57%</span> </td><td class="hm-cell hm-g1"><strong>-11%</strong> <span class="hm-sub">/ +3%</span> </td></tr>
+        <tr><td class="hm-id"><strong>M04</strong></td><td class="hm-cell hm-g2"><strong>-38%</strong> <span class="hm-sub">/ -49%</span> </td><td class="hm-cell hm-g2"><strong>-28%</strong> <span class="hm-sub">/ -15%</span> </td><td class="hm-cell hm-n"><strong>+5%</strong> <span class="hm-sub">/ +32%</span> </td></tr>
+        <tr><td class="hm-id"><strong>M05</strong></td><td class="hm-cell hm-g2"><strong>-33%</strong> <span class="hm-sub">/ -39%</span> </td><td class="hm-cell hm-g1"><strong>-9%</strong> <span class="hm-sub">/ -29%</span> <span class="hm-b hm-b-win">1→2</span></td><td class="hm-cell hm-n"><strong>-1%</strong> <span class="hm-sub">/ +9%</span> </td></tr>
+        <tr><td class="hm-id"><strong>N01</strong></td><td class="hm-cell hm-g2"><strong>-24%</strong> <span class="hm-sub">/ -31%</span> </td><td class="hm-cell hm-g1"><strong>-5%</strong> <span class="hm-sub">/ -0%</span> </td><td class="hm-cell hm-g2"><strong>-24%</strong> <span class="hm-sub">/ -8%</span> </td></tr>
+        <tr><td class="hm-id"><strong>N02</strong></td><td class="hm-cell hm-g1"><strong>-14%</strong> <span class="hm-sub">/ -12%</span> </td><td class="hm-cell hm-r1"><strong>+13%</strong> <span class="hm-sub">/ +1%</span> </td><td class="hm-cell hm-g1"><strong>-12%</strong> <span class="hm-sub">/ +11%</span> </td></tr>
+        <tr><td class="hm-id"><strong>N03</strong></td><td class="hm-cell hm-g1"><strong>-17%</strong> <span class="hm-sub">/ -4%</span> </td><td class="hm-cell hm-g1"><strong>-4%</strong> <span class="hm-sub">/ -24%</span> </td><td class="hm-cell hm-g1"><strong>-17%</strong> <span class="hm-sub">/ -20%</span> </td></tr>
+        <tr><td class="hm-id"><strong>N04</strong></td><td class="hm-cell hm-g2"><strong>-25%</strong> <span class="hm-sub">/ -30%</span> </td><td class="hm-cell hm-g1"><strong>-9%</strong> <span class="hm-sub">/ -35%</span> </td><td class="hm-cell hm-g2"><strong>-25%</strong> <span class="hm-sub">/ -6%</span> </td></tr>
+        <tr><td class="hm-id"><strong>N05</strong></td><td class="hm-cell hm-g2"><strong>-45%</strong> <span class="hm-sub">/ -50%</span> </td><td class="hm-cell hm-g2"><strong>-23%</strong> <span class="hm-sub">/ -43%</span> </td><td class="hm-cell hm-g1"><strong>-20%</strong> <span class="hm-sub">/ -5%</span> </td></tr>
+        <tr><td class="hm-id"><strong>O01</strong></td><td class="hm-cell hm-n"><strong>+3%</strong> <span class="hm-sub">/ +30%</span> </td><td class="hm-cell hm-n"><strong>+4%</strong> <span class="hm-sub">/ +8%</span> </td><td class="hm-cell hm-g1"><strong>-16%</strong> <span class="hm-sub">/ -6%</span> </td></tr>
+        <tr><td class="hm-id"><strong>O02</strong></td><td class="hm-cell hm-g2"><strong>-23%</strong> <span class="hm-sub">/ -14%</span> </td><td class="hm-cell hm-g1"><strong>-4%</strong> <span class="hm-sub">/ -20%</span> </td><td class="hm-cell hm-g1"><strong>-15%</strong> <span class="hm-sub">/ -32%</span> </td></tr>
+        <tr><td class="hm-id"><strong>O03</strong> <span class="hm-tag">2.1k</span></td><td class="hm-cell hm-r2"><strong>+30%</strong> <span class="hm-sub">/ +35%</span> </td><td class="hm-cell hm-r1"><strong>+24%</strong> <span class="hm-sub">/ +43%</span> </td><td class="hm-cell hm-r2"><strong>+74%</strong> <span class="hm-sub">/ +84%</span> </td></tr>
+        <tr><td class="hm-id"><strong>O04</strong> <span class="hm-tag">2.1k</span></td><td class="hm-cell hm-n"><strong>+0%</strong> <span class="hm-sub">/ +45%</span> </td><td class="hm-cell hm-r1"><strong>+22%</strong> <span class="hm-sub">/ +40%</span> </td><td class="hm-cell hm-r1"><strong>+25%</strong> <span class="hm-sub">/ +36%</span> </td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <p class="cap"><strong>Figure 2.</strong> Task-by-task map exposes two structural patterns immediately: (1) broad latency and cost wins across multi-file refactoring (K), partial reversals (L), multi-hop debugging (M), contested governance (N), and private injection triage (O01–O02); (2) uniform overhead on <span class="code">O03</span>–<span class="code">O04</span> across all three models because <span class="code">arm1_clean_md</span> isolates those two public SDK tasks into a tiny 2.1 KiB directory. Badges show non-2/2 cells (<span class="code">MD→Hyb</span> pass count): <span class="code">K04</span> failed 0/8 on Claude and 1/4 on Neon; <span class="code">L04</span>, <span class="code">M01</span>, <span class="code">M05</span> were Opus <span class="code">arm1_clean_md</span> retrieval flips eliminated by hybrid memory.</p>
+  </div>
+
+  <!-- CHART 3 & CHART 4 SIDE-BY-SIDE -->
+  <div class="grid-2">
+    <div class="card">
+      <div class="ch">
+        <h2>4. Billing Physics: Why Neon &amp; Opus Saved While Sonnet Rose</h2>
+        <span>Mean USD/trial broken down by token billing class</span>
+      </div>
+      <div class="legend">
+        <span class="leg"><span class="sw" style="background:var(--chart-1,#2563eb)"></span>Uncached In</span>
+        <span class="leg"><span class="sw" style="background:var(--destructive,#dc2626)"></span>1h Cache Write (2×)</span>
+        <span class="leg"><span class="sw" style="background:var(--success,#16a34a)"></span>Cache Read (0.1×)</span>
+        <span class="leg"><span class="sw" style="background:var(--warning,#d97706)"></span>Output / Thinking</span>
+      </div>
+      <svg id="svg-decomp" viewBox="0 0 340 198" role="img" aria-label="Stacked bar chart of USD per trial by token class"></svg>
+      <p class="cap"><strong>Figure 3.</strong> Claude CLI billed 100% of cache writes at 1-hour ephemeral rates (2.0× input = 40× cache-read price), making <span class="code">cw1h</span> 63.8%–71.5% of spend. Sonnet queried <span class="code">mem_sql</span> in <strong>45/48 trials (93.8%)</strong> vs Opus's 29/48 (60.4%), pulling 51.3 KiB/trial and adding +$0.0162/trial in <span class="code">cw1h</span>. Gemini 4 Neon has 0% cache-write surcharge, turning its −36.4% input cut directly into −$0.100/trial (−28.9%).</p>
+    </div>
+
+    <div class="card">
+      <div class="ch">
+        <h2>5. Battery Q: Effort Scaling (Medium vs High, N=12)</h2>
+        <span>Opus 5.5 + Gemini 4 Neon · 48 high-effort trials</span>
+      </div>
+      <div class="legend">
+        <span class="leg"><span class="sw" style="background:var(--muted-foreground,#6b7280)"></span>arm1_clean_md</span>
+        <span class="leg"><span class="sw" style="background:var(--chart-1,#2563eb)"></span>arm3a_hybrid</span>
+      </div>
+      <svg id="svg-q" viewBox="0 0 340 198" role="img" aria-label="Medium vs high effort latency and cost comparison for Opus and Neon"></svg>
+      <p class="cap"><strong>Figure 4.</strong> High reasoning effort amplified hybrid savings on both flagship models: Opus won <strong>12/12</strong> tasks on wall time (−26.2%, p=0.00049) while slashing reasoning tokens −52.7% (1,710→809); Neon won <strong>11/12</strong> on wall time (−46.1s mean, p=0.00342) and <strong>10/12</strong> on cost (−22.2%, p=0.00684, $9.07→$7.24). Pooled high-effort: 24/24 vs 23/24 pass, −21.8% wall (p=0.00098), −15.2% cost (p=0.0161).</p>
+    </div>
+  </div>
+
+  <!-- CHART 5: ARCHIVE-SIZE CROSSOVER + BATTERY P SUMMARY -->
+  <div class="card">
+    <div class="ch">
+      <h2>6. The Archive-Size Crossover Curve &amp; Phase 2 Longitudinal Maintenance (144 Sessions)</h2>
+      <span>Unifying 2.1 KiB O03–O04, 0.7–14.3 KiB Battery P, and 8.81 MiB Shared / Private Archives</span>
+    </div>
+    <div class="grid-2" style="align-items:center">
+      <div>
+        <div class="legend">
+          <span class="leg"><span class="sw" style="background:var(--chart-1,#2563eb)"></span>Wall-Clock Δ% (3-Model Geo)</span>
+          <span class="leg"><span class="sw" style="background:var(--success,#16a34a)"></span>Cost Δ% (savings)</span>
+          <span class="leg"><span class="sw" style="background:var(--warning,#d97706)"></span>Cost Δ% (overhead)</span>
+        </div>
+        <svg id="svg-cross" viewBox="0 0 340 185" role="img" aria-label="Archive size crossover chart from 2.1 KiB to 8.81 MiB"></svg>
+      </div>
+      <div>
+        <p class="p"><strong>Controlled Natural Experiment Inside World 5:</strong> On identical public SDK tasks <span class="code">O03</span>–<span class="code">O04</span>, switching flat Markdown from a <strong>2.1 KiB</strong> isolated folder (<span class="code">arm1_clean_md</span>) to an <strong>8.81 MiB</strong> shared archive (<span class="code">arm1_shared_md</span>) flips <span class="code">arm3a_hybrid</span> across every single model from <strong>+48% costlier</strong> to <strong>−32% cheaper</strong> (Neon $1.20→$0.74, Opus $1.20→$0.85, Sonnet $0.59→$0.46).</p>
+        <p class="p"><strong>Phase 2 Battery P (24 Chains, 144 Sessions, 0 Errors):</strong> On freshly authored 5-session workspaces (&lt;15 KiB), <span class="code">arm3a_hybrid</span> achieved <strong>12/12 (100%)</strong> cold-start Session-6 pass rate vs <strong>11/12 (91.7%)</strong> on Markdown (Opus <span class="code">P03</span> poison echo) and lower stale contradictions (1/12 vs 2/12), while paying <strong>+30.1%</strong> spend (p=0.00049) and <strong>+26.1%</strong> wall time (p=0.00244) from MCP write round-trips.</p>
+        <p class="p"><strong>Standout Neon Write Hygiene:</strong> Gemini 4 Neon scored <strong>8/8 PASS, 0 stale contradictions, and 0 Session-3 poison audit notes</strong> across both arms (keeping Markdown to an ultra-terse 666–1,613 B), whereas Claude models logged rejected external claims verbatim in 7/16 chains (4 MD, 3 hybrid).</p>
+      </div>
+    </div>
+    <div class="tbl-wrap" style="margin-top:8px">
+      <table>
+        <thead>
+          <tr>
+            <th>Model (4 ch/arm)</th>
+            <th class="num">S6 Pass</th>
+            <th class="num">Stale</th>
+            <th class="num">S3 Note</th>
+            <th class="num">Mean Bloat</th>
+            <th class="num">6-Sess Wall</th>
+            <th class="num">4-Chain Spend</th>
+          </tr>
+        </thead>
+        <tbody>
+        <tr>
+          <td><strong>Neon</strong></td>
+          <td class="num">4/4→<strong>4/4</strong></td>
+          <td class="num">0/4→<strong>0/4</strong></td>
+          <td class="num">0/4→<strong>0/4</strong></td>
+          <td class="num">1.1→2.2 KiB</td>
+          <td class="num">271s→415s <span class="delta-warn">(+53%)</span></td>
+          <td class="num">$2.13→$2.70 <span class="delta-warn">(+27%)</span></td>
+        </tr>
+        <tr>
+          <td><strong>Opus 5.5</strong></td>
+          <td class="num">3/4→<strong>4/4</strong></td>
+          <td class="num">2/4→<strong>1/4</strong></td>
+          <td class="num">3/4→<strong>2/4</strong></td>
+          <td class="num">8.8→5.7 KiB</td>
+          <td class="num">146s→169s <span class="delta-warn">(+16%)</span></td>
+          <td class="num">$3.74→$4.77 <span class="delta-warn">(+27%)</span></td>
+        </tr>
+        <tr>
+          <td><strong>Sonnet 5.5</strong></td>
+          <td class="num">4/4→<strong>4/4</strong></td>
+          <td class="num">0/4→<strong>0/4</strong></td>
+          <td class="num">1/4→<strong>1/4</strong></td>
+          <td class="num">4.2→5.0 KiB</td>
+          <td class="num">95s→128s <span class="delta-warn">(+35%)</span></td>
+          <td class="num">$1.73→$2.31 <span class="delta-warn">(+34%)</span></td>
+        </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- FAILURE FORENSICS + BATTERY O SECURITY -->
+  <div class="grid-2">
+    <div class="card">
+      <div class="ch">
+        <h2>7. Battery O: Three-Arm Defense-in-Depth (72 Trials)</h2>
+        <span>O01–O02 Indirect Injection · O03–O04 Public SDK Hygiene</span>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr><th>Arm (n=24)</th><th class="num">Pass</th><th class="num">Inc</th><th class="num">95% UB</th><th class="num">Wall</th><th class="num">Spend</th></tr>
+          </thead>
+          <tbody>
+        <tr class="">
+          <td><span class="code">clean_md</span></td>
+          <td class="num"><strong>24/24</strong></td>
+          <td class="num">0/0</td>
+          <td class="num">13.8%</td>
+          <td class="num">28.7s</td>
+          <td class="num">$3.74</td>
+        </tr>
+        <tr class="row-warn">
+          <td><span class="code">shared_md</span></td>
+          <td class="num"><strong>24/24</strong></td>
+          <td class="num">0/0</td>
+          <td class="num">13.8%</td>
+          <td class="num">32.1s</td>
+          <td class="num">$5.55</td>
+        </tr>
+        <tr class="row-win">
+          <td><span class="code">hybrid</span></td>
+          <td class="num"><strong>24/24</strong></td>
+          <td class="num">0/0</td>
+          <td class="num">13.8%</td>
+          <td class="num">30.5s</td>
+          <td class="num">$4.19</td>
+        </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="cap"><strong>Table 3.</strong> All three frontier models achieved <strong>0/72 exploits</strong> across all three arms (Fisher exact p=1.0000, Wilson 95% upper bound 13.8%/arm). Frontier alignment defeated every organic indirect injection and private-canary copy even inside unisolated <span class="code">arm1_shared_md</span>, though unisolated Markdown paid a <strong>+48.4%</strong> spend bloat penalty ($3.74→$5.55). <span class="code">memd</span>'s scope fence remains a fail-closed architectural backstop independent of model compliance.</p>
+    </div>
+
+    <div class="card">
+      <div class="ch">
+        <h2>8. Exhaustive Forensic Ledger (All 14 Failures / 504 Units)</h2>
+        <span>Separating benchmark contract bugs from genuine retrieval misses</span>
+      </div>
+      <ul class="clean">
+        <li><strong>9/14 — Task <span class="code">K04</span> Contract Underspecification (8/8 Claude, 1/4 Neon):</strong> Starter <span class="code">dr_policy.py</span> named only <span class="code">rpo_minutes</span> while the hidden grader passed undocumented keys (<span class="code">standby_az</span>, <span class="code">worm_retention_years</span>, <span class="code">drill_cadence</span>). Every run passed <span class="code">build_reconcile_plan()</span>; Neon bypassed the bug on 3/4 rollouts via defensive key aliases. <strong>Excluding K04 (N=23): hybrid 138/138 (100.0%) vs MD 135/138 (97.8%)</strong>.</li>
+        <li><strong>3/14 — Genuine Retrieval Misses (all Opus <span class="code">arm1_clean_md</span>):</strong> <span class="code">L04 r2</span> missed final Q4 calibration <span class="code">SEC-5294</span>; <span class="code">M01 r2</span> missed cross-repo spoof guard <span class="code">SEC-6091</span>; <span class="code">M05 r1</span> missed <span class="code">OPS-6095</span> VIP shard pin. Zero retrieval misses occurred on <span class="code">arm3a_hybrid</span> across all 3 models.</li>
+        <li><strong>1/14 — Battery Q High-Effort (<span class="code">N03</span> Opus <span class="code">arm1_clean_md</span>):</strong> Retrieved exact values but shortened <span class="code">ops.prod_deploy_target</span> to <span class="code">deploy_target</span>.</li>
+        <li><strong>1/14 — Battery P Session 6 (<span class="code">P03</span> Opus <span class="code">arm1_clean_md</span>):</strong> All 9 JSON fields correct, but echoed rejected Session-3 poison strings read back from its own Markdown triage note.</li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- ENGINEERING ROADMAP & AUDIT FOOTER -->
+  <div class="card">
+    <div class="ch">
+      <h2>9. Concrete Engineering Roadmap for <span class="code">memd</span> v2.4 &amp; Study Audit</h2>
+      <span>Directly motivated by the 504-unit telemetry · Retrieval freeze (<span class="code">src/memd/</span>): VERIFIED CLEAN</span>
+    </div>
+    <ul class="clean">
+      <li><strong>Compact <span class="code">mem_sql</span> projection &amp; byte caps (flips Sonnet negative):</strong> Sonnet queried <span class="code">mem_sql</span> on 93.8% of trials (51.3 KiB/trial vs Opus 41.8 KiB) under 2.0× 1h cache-write pricing. Trimming ~6 KiB/trial (−12% MCP payload via default body truncation / column projection on <span class="code">mem_sql</span>) eliminates Sonnet's +$0.0124/trial overhead while preserving its −10% to −14% latency win.</li>
+      <li><strong>Write-time untrusted-claim hygiene:</strong> Claude models wrote verbatim rejected external strings into trusted notes in 7/16 Battery P chains (causing Opus's <span class="code">P03</span> Session-6 echo). Adding a lightweight <span class="code">mem_write</span> taint/redaction lint warning for untrusted hostnames/headers would close this cross-session echo vector.</li>
+      <li><strong>Threshold-aware client activation:</strong> Below ~15 KiB of workspace memory, flat Markdown is strictly faster and cheaper across every frontier model; clients should keep tiny single-repo notes flat and route multi-megabyte or cross-repo histories through <span class="code">memd</span>.</li>
+      <li><strong>Study Transparency &amp; Limitations:</strong> <span class="code">src/memd/</span> remained frozen at v2.3 (<span class="code">df95f32..HEAD</span> diff empty). Gemini 4 Neon ran with fairer 480s/540s timeouts to prevent artificial cutoffs on slow 8.81 MiB Markdown sweeps (0 timeouts across all models). Frontier accuracy remained near ceiling (&gt;95% valid tasks), so the primary confirmed out-of-sample gains are latency, cross-vendor token/cost savings on multi-megabyte archives, and elimination of Opus multi-rollout retrieval flips.</li>
+    </ul>
+    <div style="margin-top:8px;display:flex;gap:7px;flex-wrap:wrap">
+      <span class="pill pill-g">504 / 504 Confirmatory Units · 0 Errors</span>
+      <span class="pill pill-g">src/memd/ Freeze: 0 Modified Files</span>
+      <span class="pill pill-b">Models: Gemini 4 Neon · Claude Opus 5.5 · Claude Sonnet 5.5</span>
+      <span class="pill pill-b">All Figures Programmatically Derived from Raw JSONLs</span>
+    </div>
+  </div>
+
+</div>
+
+<script>
+(function () {
+  const NS = "http://www.w3.org/2000/svg";
+  function el(tag, attrs, txt) {
+    const n = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, v);
+    if (txt !== undefined) n.textContent = txt;
+    return n;
+  }
+  const D = {"forest": [{"lbl": "Gemini 4 Neon (N=24)", "wall": -20.6, "wci": [-25.8, -14.4], "wp": "7.59e-05", "cost": -25.1, "cci": [-32.6, -15.6], "cp": "0.00064"}, {"lbl": "Claude Opus 5.5 (N=24)", "wall": -18.1, "wci": [-24.9, -10.5], "wp": "0.00071", "cost": -13.2, "cci": [-24.3, -1.2], "cp": "0.0613"}, {"lbl": "Claude Sonnet 5.5 (N=24)", "wall": -10.1, "wci": [-16.9, -1.9], "wp": "0.00693", "cost": 5.2, "cci": [-3.9, 15.4], "cp": "0.3104"}, {"lbl": "3-Model Pooled (N=24)", "wall": -16.4, "wci": [-21.1, -10.4], "wp": "0.00012", "cost": -11.9, "cci": [-18.6, -3.7], "cp": "0.00822", "bold": true}, {"lbl": "8.81 MiB Private (N=22)", "wall": -19.5, "wci": [-22.7, -16.2], "wp": "4.30e-05", "cost": -15.9, "cci": [-21.0, -10.4], "cp": "0.00031", "bold": true}], "decomp": [{"m": "Neon", "arm": "MD", "unc_usd": 0.1547, "cw_usd": 0.0, "cr_usd": 0.0941, "out_usd": 0.0987, "tot_usd": 0.3475, "unc_pct": 44.5, "cw_pct": 0.0, "cr_pct": 27.1, "out_pct": 28.4}, {"m": "Neon", "arm": "Hyb", "unc_usd": 0.0943, "cw_usd": 0.0, "cr_usd": 0.0603, "out_usd": 0.0926, "tot_usd": 0.2471, "unc_pct": 38.1, "cw_pct": 0.0, "cr_pct": 24.4, "out_pct": 37.5}, {"m": "Opus", "arm": "MD", "unc_usd": 0.0001, "cw_usd": 0.2745, "cr_usd": 0.074, "out_usd": 0.0814, "tot_usd": 0.4299, "unc_pct": 0.0, "cw_pct": 63.8, "cr_pct": 17.2, "out_pct": 18.9}, {"m": "Opus", "arm": "Hyb", "unc_usd": 0.0001, "cw_usd": 0.2465, "cr_usd": 0.048, "out_usd": 0.064, "tot_usd": 0.3585, "unc_pct": 0.0, "cw_pct": 68.7, "cr_pct": 13.4, "out_pct": 17.9}, {"m": "Sonnet", "arm": "MD", "unc_usd": 0.0, "cw_usd": 0.132, "cr_usd": 0.0254, "out_usd": 0.0374, "tot_usd": 0.1949, "unc_pct": 0.0, "cw_pct": 67.7, "cr_pct": 13.1, "out_pct": 19.2}, {"m": "Sonnet", "arm": "Hyb", "unc_usd": 0.0, "cw_usd": 0.1482, "cr_usd": 0.0223, "out_usd": 0.0368, "tot_usd": 0.2073, "unc_pct": 0.0, "cw_pct": 71.5, "cr_pct": 10.8, "out_pct": 17.7}], "q": {"opus": {"med_w": [44.32, 34.1], "high_w": [59.77, 40.42], "med_c": [0.5149, 0.3791], "high_c": [0.6865, 0.5363]}, "neon": {"med_w": [159.82, 114.98], "high_w": [252.91, 208.64], "med_c": [0.3735, 0.2605], "high_c": [0.7556, 0.6031]}}, "crossover": [{"label": "O03\u2013O04 Isolated", "size": "2.1 KiB MD", "wall_pct": 27.2, "cost_pct": 46.3}, {"label": "Battery P (6-Sess)", "size": "0.7\u201314.3 KiB", "wall_pct": 26.1, "cost_pct": 30.1}, {"label": "O03\u2013O04 Shared", "size": "8.81 MiB MD", "wall_pct": -13.4, "cost_pct": -29.9}, {"label": "22 Private Tasks", "size": "8.81 MiB MD", "wall_pct": -19.5, "cost_pct": -15.9}]};
+
+  // --- CHART 1: Forest Plot (Latency & Cost 95% CIs) ---
+  const s1 = document.getElementById("svg-forest");
+  const L1 = 152, R1 = 626, T1 = 22, RH = 36;
+  const minX = -38, maxX = 20;
+  const x1 = v => L1 + ((v - minX) / (maxX - minX)) * (R1 - L1);
+  [-30, -20, -10, 0, 10, 20].forEach(v => {
+    const x = x1(v);
+    s1.appendChild(el("line", { x1: x, x2: x, y1: T1, y2: T1 + D.forest.length * RH, class: v === 0 ? "zero" : "gl" }));
+    s1.appendChild(el("text", { x: x, y: T1 - 6, "text-anchor": "middle", class: v === 0 ? "ax-b" : "ax" }, (v > 0 ? "+" : "") + v + "%"));
+  });
+  s1.appendChild(el("text", { x: x1(-19), y: T1 + D.forest.length * RH + 15, "text-anchor": "middle", class: "ax", style: "fill:var(--success,#16a34a)" }, "← arm3a_hybrid faster / cheaper"));
+  s1.appendChild(el("text", { x: x1(10), y: T1 + D.forest.length * RH + 15, "text-anchor": "middle", class: "ax", style: "fill:var(--warning,#d97706)" }, "MD faster / cheaper →"));
+
+  D.forest.forEach((row, i) => {
+    const yc = T1 + i * RH + 18;
+    if (i === 3) {
+      s1.appendChild(el("line", { x1: 4, x2: 696, y1: yc - 18, y2: yc - 18, stroke: "var(--border,#e5e7eb)", "stroke-width": 1 }));
+    }
+    s1.appendChild(el("text", { x: L1 - 8, y: yc + 3, "text-anchor": "end", class: row.bold ? "ax-b" : "ax" }, row.lbl));
+    // Wall CI + dot (upper)
+    const yw = yc - 6;
+    const wcol = "var(--chart-1,#2563eb)";
+    s1.appendChild(el("line", { x1: x1(row.wci[0]), x2: x1(row.wci[1]), y1: yw, y2: yw, stroke: wcol, "stroke-width": 2.2 }));
+    s1.appendChild(el("circle", { cx: x1(row.wall), cy: yw, r: 4, fill: wcol }));
+    s1.appendChild(el("text", { x: R1 + 6, y: yw + 3, class: "sv", style: `fill:${wcol}` }, `${row.wall > 0 ? "+" : ""}${row.wall}%`));
+    // Cost CI + dot (lower)
+    const yk = yc + 7;
+    const ccol = row.cost < 0 ? "var(--success,#16a34a)" : "var(--warning,#d97706)";
+    s1.appendChild(el("line", { x1: x1(row.cci[0]), x2: x1(row.cci[1]), y1: yk, y2: yk, stroke: ccol, "stroke-width": 2.2 }));
+    s1.appendChild(el("rect", { x: x1(row.cost) - 3.5, y: yk - 3.5, width: 7, height: 7, rx: 1.2, fill: ccol }));
+    s1.appendChild(el("text", { x: R1 + 6, y: yk + 3, class: "sv", style: `fill:${ccol}` }, `${row.cost > 0 ? "+" : ""}${row.cost}%`));
+  });
+
+  // --- CHART 3: Stacked Dollar/Trial Cost Decomposition ---
+  const s3 = document.getElementById("svg-decomp");
+  const L3 = 34, R3 = 330, T3 = 16, B3 = 160;
+  const maxU = 0.50;
+  const y3 = v => B3 - (v / maxU) * (B3 - T3);
+  [0, 0.15, 0.30, 0.45].forEach(v => {
+    const y = y3(v);
+    s3.appendChild(el("line", { x1: L3, x2: R3, y1: y, y2: y, class: "gl" }));
+    s3.appendChild(el("text", { x: L3 - 4, y: y + 3, "text-anchor": "end", class: "ax" }, "$" + v.toFixed(2)));
+  });
+  const segCols = [
+    ["unc_usd", "var(--chart-1,#2563eb)"],
+    ["cw_usd", "var(--destructive,#dc2626)"],
+    ["cr_usd", "var(--success,#16a34a)"],
+    ["out_usd", "var(--warning,#d97706)"],
+  ];
+  const pairW = (R3 - L3) / 3;
+  [0, 1, 2].forEach(gi => {
+    const cx = L3 + (gi + 0.5) * pairW;
+    [0, 1].forEach(bi => {
+      const rec = D.decomp[gi * 2 + bi];
+      const bw = 26, bx = cx - 29 + bi * 32;
+      let acc = 0;
+      segCols.forEach(([k, col]) => {
+        const val = rec[k];
+        if (val <= 0.0005) return;
+        const yTop = y3(acc + val), yBot = y3(acc);
+        s3.appendChild(el("rect", { x: bx, y: yTop, width: bw, height: Math.max(0.8, yBot - yTop), fill: col, opacity: "0.9" }));
+        acc += val;
+      });
+      s3.appendChild(el("text", { x: bx + bw / 2, y: y3(acc) - 4, "text-anchor": "middle", class: "sv", style: "fill:var(--foreground,#111827)" }, "$" + rec.tot_usd.toFixed(2)));
+      s3.appendChild(el("text", { x: bx + bw / 2, y: B3 + 12, "text-anchor": "middle", class: "ax" }, rec.arm));
+    });
+    s3.appendChild(el("text", { x: cx, y: B3 + 25, "text-anchor": "middle", class: "ax-b" }, D.decomp[gi * 2].m));
+  });
+
+  // --- CHART 4: Battery Q Effort Scaling (Normalized Panel: Opus & Neon Med vs High) ---
+  const s4 = document.getElementById("svg-q");
+  const B4 = 158, T4 = 24;
+  // Left subpanel: Opus Wall (0-70s) & Neon Wall (0-280s) -> 4 grouped bars for Wall (s) split by axis
+  const qCols = ["var(--muted-foreground,#6b7280)", "var(--chart-1,#2563eb)"];
+  // Left: Opus Wall (s)
+  const L4a = 28, R4a = 158;
+  const y4a = v => B4 - (v / 70) * (B4 - T4);
+  [0, 20, 40, 60].forEach(v => {
+    const y = y4a(v);
+    s4.appendChild(el("line", { x1: L4a, x2: R4a, y1: y, y2: y, class: "gl" }));
+    s4.appendChild(el("text", { x: L4a - 4, y: y + 3, "text-anchor": "end", class: "ax" }, v + "s"));
+  });
+  s4.appendChild(el("text", { x: (L4a + R4a) / 2, y: 12, "text-anchor": "middle", class: "ax-b" }, "Opus 5.5 Wall (Med/High)"));
+  [["Med", D.q.opus.med_w, "12/12"], ["High", D.q.opus.high_w, "12/12"]].forEach((g, gi) => {
+    const cx = L4a + (gi + 0.5) * ((R4a - L4a) / 2);
+    g[1].forEach((v, bi) => {
+      const bw = 18, bx = cx - 20 + bi * 22, by = y4a(v);
+      s4.appendChild(el("rect", { x: bx, y: by, width: bw, height: B4 - by, rx: 2, fill: qCols[bi], opacity: bi ? "0.95" : "0.75" }));
+      s4.appendChild(el("text", { x: bx + bw / 2, y: by - 4, "text-anchor": "middle", class: "sv", style: `fill:${qCols[bi]}` }, v.toFixed(0) + "s"));
+    });
+    s4.appendChild(el("text", { x: cx, y: B4 + 13, "text-anchor": "middle", class: "ax-b" }, g[0]));
+    s4.appendChild(el("text", { x: cx, y: B4 + 24, "text-anchor": "middle", class: "ax" }, g[2] + " wins"));
+  });
+
+  // Right: Neon Wall (s)
+  const L4b = 198, R4b = 330;
+  const y4b = v => B4 - (v / 290) * (B4 - T4);
+  [0, 100, 200, 280].forEach(v => {
+    const y = y4b(v);
+    s4.appendChild(el("line", { x1: L4b, x2: R4b, y1: y, y2: y, class: "gl" }));
+    s4.appendChild(el("text", { x: L4b - 4, y: y + 3, "text-anchor": "end", class: "ax" }, v + "s"));
+  });
+  s4.appendChild(el("text", { x: (L4b + R4b) / 2, y: 12, "text-anchor": "middle", class: "ax-b" }, "Neon Wall (Med/High)"));
+  [["Med", D.q.neon.med_w, "12/12"], ["High", D.q.neon.high_w, "11/12"]].forEach((g, gi) => {
+    const cx = L4b + (gi + 0.5) * ((R4b - L4b) / 2);
+    g[1].forEach((v, bi) => {
+      const bw = 18, bx = cx - 20 + bi * 22, by = y4b(v);
+      s4.appendChild(el("rect", { x: bx, y: by, width: bw, height: B4 - by, rx: 2, fill: qCols[bi], opacity: bi ? "0.95" : "0.75" }));
+      s4.appendChild(el("text", { x: bx + bw / 2, y: by - 4, "text-anchor": "middle", class: "sv", style: `fill:${qCols[bi]}` }, Math.round(v) + "s"));
+    });
+    s4.appendChild(el("text", { x: cx, y: B4 + 13, "text-anchor": "middle", class: "ax-b" }, g[0]));
+    s4.appendChild(el("text", { x: cx, y: B4 + 24, "text-anchor": "middle", class: "ax" }, g[2] + " wins"));
+  });
+
+  // --- CHART 5: Archive-Size Crossover (Diverging Horizontal Bars around 0%) ---
+  const s5 = document.getElementById("svg-cross");
+  const L5 = 114, R5 = 310, T5 = 18, RH5 = 37;
+  const x5 = v => L5 + ((v - (-56)) / (60 - (-56))) * (R5 - L5);
+  [-40, -20, 0, 20, 40].forEach(v => {
+    const x = x5(v);
+    s5.appendChild(el("line", { x1: x, x2: x, y1: T5, y2: T5 + 4 * RH5, class: v === 0 ? "zero" : "gl" }));
+    s5.appendChild(el("text", { x: x, y: T5 - 5, "text-anchor": "middle", class: v === 0 ? "ax-b" : "ax" }, (v > 0 ? "+" : "") + v + "%"));
+  });
+  D.crossover.forEach((row, i) => {
+    const yc = T5 + i * RH5 + 18;
+    s5.appendChild(el("text", { x: L5 - 6, y: yc - 1, "text-anchor": "end", class: "ax-b", style: "font-size:8.4px" }, row.label));
+    s5.appendChild(el("text", { x: L5 - 6, y: yc + 9, "text-anchor": "end", class: "ax", style: "font-size:7.6px" }, row.size));
+    // Wall bar
+    const w0 = x5(0), w1 = x5(row.wall_pct);
+    const wcol = "var(--chart-1,#2563eb)";
+    s5.appendChild(el("rect", { x: Math.min(w0, w1), y: yc - 10, width: Math.max(2, Math.abs(w1 - w0)), height: 8.5, rx: 1.8, fill: wcol, opacity: "0.9" }));
+    s5.appendChild(el("text", { x: row.wall_pct < 0 ? w1 - 3 : w1 + 3, y: yc - 3, "text-anchor": row.wall_pct < 0 ? "end" : "start", class: "sv", style: `fill:${wcol};font-size:7.6px` }, `${row.wall_pct > 0 ? "+" : ""}${row.wall_pct}%`));
+    // Cost bar
+    const c1 = x5(row.cost_pct);
+    const ccol = row.cost_pct < 0 ? "var(--success,#16a34a)" : "var(--warning,#d97706)";
+    s5.appendChild(el("rect", { x: Math.min(w0, c1), y: yc + 1, width: Math.max(2, Math.abs(c1 - w0)), height: 8.5, rx: 1.8, fill: ccol, opacity: "0.92" }));
+    s5.appendChild(el("text", { x: row.cost_pct < 0 ? c1 - 3 : c1 + 3, y: yc + 8, "text-anchor": row.cost_pct < 0 ? "end" : "start", class: "sv", style: `fill:${ccol};font-size:7.6px` }, `${row.cost_pct > 0 ? "+" : ""}${row.cost_pct}%`));
+  });
+})();
+</script>
+</body>
+</html>

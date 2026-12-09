@@ -1,0 +1,902 @@
+[
+  {
+    "name": "0_base_v026_13",
+    "c6": {
+      "total": 86.506,
+      "quality": 90.303,
+      "cost_eff": 77.23,
+      "speed_eff": 78.48,
+      "mean_tokens": 235.9,
+      "eff_ms": 10.97,
+      "security_ok": true,
+      "pillars": {
+        "coding_project": 98.75,
+        "updates_negation": 94.66,
+        "long_horizon": 77.5
+      }
+    },
+    "c5": {
+      "total": 87.562,
+      "quality": 90.72,
+      "cost_eff": 78.403,
+      "speed_eff": 83.773,
+      "mean_tokens": 220.4,
+      "eff_ms": 7.75,
+      "security_ok": true,
+      "pillars": {
+        "coding_project": 100.0,
+        "updates_negation": 94.66,
+        "long_horizon": 77.5
+      }
+    },
+    "suites": {
+      "DevBench": {
+        "quality": 100.0,
+        "r5": 100.0,
+        "hit1": 100.0,
+        "mrr5": 100.0,
+        "mean_tokens": 265.9,
+        "eff_ms": 5.73
+      },
+      "XERJ": {
+        "quality": 91.481,
+        "r5": 91.11,
+        "hit1": 75.56,
+        "mrr5": 81.93,
+        "mean_tokens": 114.9,
+        "eff_ms": 4.85
+      },
+      "Negation": {
+        "quality": 97.833,
+        "r5": 98.33,
+        "hit1": 96.67,
+        "mrr5": 97.5,
+        "mean_tokens": 88.8,
+        "eff_ms": 4.83
+      },
+      "LoCoMo": {
+        "quality": 59.936,
+        "r5": 59.59,
+        "hit1": 47.11,
+        "mrr5": 54.83,
+        "mean_tokens": 233.6,
+        "eff_ms": 8.57
+      },
+      "LongMemEval-S": {
+        "quality": 95.069,
+        "r5": 94.44,
+        "hit1": 95.83,
+        "mrr5": 95.83,
+        "mean_tokens": 353.1,
+        "eff_ms": 16.78
+      },
+      "World4": {
+        "quality": 97.5,
+        "mean_tokens": 358.9,
+        "eff_ms": 25.05
+      }
+    },
+    "ts_locomo_dev": {
+      "q": 60.954,
+      "r5": 60.46,
+      "h1": 48.7,
+      "mrr5": 56.18,
+      "tok": 234.4,
+      "ms": 8.92,
+      "by_cat": {
+        "adversarial": 49.3,
+        "multi-hop": 74.5,
+        "open-domain": 66.5,
+        "single-hop": 35.9,
+        "temporal": 36.6
+      }
+    },
+    "syn": {
+      "pass_pct": 100.0,
+      "hit1": 100.0,
+      "leaks": 0,
+      "med_ms": 11.75,
+      "mean_tok": 361.7
+    }
+  },
+  {
+    "name": "W4_c025_b25_k10",
+    "c6": {
+      "total": 86.462,
+      "quality": 90.421,
+      "cost_eff": 77.419,
+      "speed_eff": 76.832,
+      "mean_tokens": 233.3,
+      "eff_ms": 12.06,
+      "security_ok": true,
+      "pillars": {
+        "coding_project": 98.75,
+        "updates_negation": 94.66,
+        "long_horizon": 77.86
+      }
+    },
+    "c5": {
+      "total": 87.619,
+      "quality": 90.838,
+      "cost_eff": 78.52,
+      "speed_eff": 83.287,
+      "mean_tokens": 218.8,
+      "eff_ms": 8.03,
+      "security_ok": true,
+      "pillars": {
+        "coding_project": 100.0,
+        "updates_negation": 94.66,
+        "long_horizon": 77.86
+      }
+    },
+    "suites": {
+      "DevBench": {
+        "quality": 100.0,
+        "r5": 100.0,
+        "hit1": 100.0,
+        "mrr5": 100.0,
+        "mean_tokens": 265.9,
+        "eff_ms": 5.43
+      },
+      "XERJ": {
+        "quality": 91.481,
+        "r5": 91.11,
+        "hit1": 75.56,
+        "mrr5": 81.93,
+        "mean_tokens": 113.1,
+        "eff_ms": 4.8
+      },
+      "Negation": {
+        "quality": 97.833,
+        "r5": 98.33,
+        "hit1": 96.67,
+        "mrr5": 97.5,
+        "mean_tokens": 88.8,
+        "eff_ms": 4.88
+      },
+      "LoCoMo": {
+        "quality": 60.643,
+        "r5": 60.39,
+        "hit1": 47.11,
+        "mrr5": 55.18,
+        "mean_tokens": 225.9,
+        "eff_ms": 8.48
+      },
+      "LongMemEval-S": {
+        "quality": 95.069,
+        "r5": 94.44,
+        "hit1": 95.83,
+        "mrr5": 95.83,
+        "mean_tokens": 353.5,
+        "eff_ms": 19.14
+      },
+      "World4": {
+        "quality": 97.5,
+        "mean_tokens": 352.8,
+        "eff_ms": 29.64
+      }
+    },
+    "ts_locomo_dev": {
+      "q": 61.994,
+      "r5": 61.58,
+      "h1": 49.38,
+      "mrr5": 56.97,
+      "tok": 229.8,
+      "ms": 8.41,
+      "by_cat": {
+        "adversarial": 50.7,
+        "multi-hop": 76.2,
+        "open-domain": 67.9,
+        "single-hop": 36.4,
+        "temporal": 35.6
+      }
+    },
+    "syn": {
+      "pass_pct": 100.0,
+      "hit1": 100.0,
+      "leaks": 0,
+      "med_ms": 9.74,
+      "mean_tok": 361.7
+    }
+  },
+  {
+    "name": "W4_c025_b30_k10",
+    "c6": {
+      "total": 86.524,
+      "quality": 90.424,
+      "cost_eff": 77.421,
+      "speed_eff": 77.432,
+      "mean_tokens": 233.3,
+      "eff_ms": 11.66,
+      "security_ok": true,
+      "pillars": {
+        "coding_project": 98.75,
+        "updates_negation": 94.66,
+        "long_horizon": 77.86
+      }
+    },
+    "c5": {
+      "total": 87.693,
+      "quality": 90.84,
+      "cost_eff": 78.521,
+      "speed_eff": 84.004,
+      "mean_tokens": 218.8,
+      "eff_ms": 7.62,
+      "security_ok": true,
+      "pillars": {
+        "coding_project": 100.0,
+        "updates_negation": 94.66,
+        "long_horizon": 77.86
+      }
+    },
+    "suites": {
+      "DevBench": {
+        "quality": 100.0,
+        "r5": 100.0,
+        "hit1": 100.0,
+        "mrr5": 100.0,
+        "mean_tokens": 265.9,
+        "eff_ms": 5.35
+      },
+      "XERJ": {
+        "quality": 91.481,
+        "r5": 91.11,
+        "hit1": 75.56,
+        "mrr5": 81.93,
+        "mean_tokens": 113.1,
+        "eff_ms": 4.76
+      },
+      "Negation": {
+        "quality": 97.833,
+        "r5": 98.33,
+        "hit1": 96.67,
+        "mrr5": 97.5,
+        "mean_tokens": 88.8,
+        "eff_ms": 4.83
+      },
+      "LoCoMo": {
+        "quality": 60.659,
+        "r5": 60.36,
+        "hit1": 47.11,
+        "mrr5": 55.22,
+        "mean_tokens": 225.5,
+        "eff_ms": 8.31
+      },
+      "LongMemEval-S": {
+        "quality": 95.069,
+        "r5": 94.44,
+        "hit1": 95.83,
+        "mrr5": 95.83,
+        "mean_tokens": 353.8,
+        "eff_ms": 17.1
+      },
+      "World4": {
+        "quality": 97.5,
+        "mean_tokens": 352.8,
+        "eff_ms": 29.6
+      }
+    },
+    "ts_locomo_dev": {
+      "q": 61.947,
+      "r5": 61.49,
+      "h1": 49.38,
+      "mrr5": 56.97,
+      "tok": 229.6,
+      "ms": 8.55,
+      "by_cat": {
+        "adversarial": 50.7,
+        "multi-hop": 76.2,
+        "open-domain": 67.7,
+        "single-hop": 36.6,
+        "temporal": 35.6
+      }
+    },
+    "syn": {
+      "pass_pct": 100.0,
+      "hit1": 100.0,
+      "leaks": 0,
+      "med_ms": 9.75,
+      "mean_tok": 361.7
+    }
+  },
+  {
+    "name": "W4_c025_b35_k10",
+    "c6": {
+      "total": 86.482,
+      "quality": 90.425,
+      "cost_eff": 77.318,
+      "speed_eff": 77.208,
+      "mean_tokens": 234.7,
+      "eff_ms": 11.81,
+      "security_ok": true,
+      "pillars": {
+        "coding_project": 98.75,
+        "updates_negation": 94.66,
+        "long_horizon": 77.87
+      }
+    },
+    "c5": {
+      "total": 87.671,
+      "quality": 90.842,
+      "cost_eff": 78.528,
+      "speed_eff": 83.761,
+      "mean_tokens": 218.8,
+      "eff_ms": 7.75,
+      "security_ok": true,
+      "pillars": {
+        "coding_project": 100.0,
+        "updates_negation": 94.66,
+        "long_horizon": 77.87
+      }
+    },
+    "suites": {
+      "DevBench": {
+        "quality": 100.0,
+        "r5": 100.0,
+        "hit1": 100.0,
+        "mrr5": 100.0,
+        "mean_tokens": 265.9,
+        "eff_ms": 5.34
+      },
+      "XERJ": {
+        "quality": 91.481,
+        "r5": 91.11,
+        "hit1": 75.56,
+        "mrr5": 81.93,
+        "mean_tokens": 113.1,
+        "eff_ms": 4.78
+      },
+      "Negation": {
+        "quality": 97.833,
+        "r5": 98.33,
+        "hit1": 96.67,
+        "mrr5": 97.5,
+        "mean_tokens": 88.8,
+        "eff_ms": 4.91
+      },
+      "LoCoMo": {
+        "quality": 60.67,
+        "r5": 60.36,
+        "hit1": 47.23,
+        "mrr5": 55.26,
+        "mean_tokens": 225.0,
+        "eff_ms": 8.34
+      },
+      "LongMemEval-S": {
+        "quality": 95.069,
+        "r5": 94.44,
+        "hit1": 95.83,
+        "mrr5": 95.83,
+        "mean_tokens": 353.8,
+        "eff_ms": 17.82
+      },
+      "World4": {
+        "quality": 97.5,
+        "mean_tokens": 361.5,
+        "eff_ms": 29.66
+      }
+    },
+    "ts_locomo_dev": {
+      "q": 62.049,
+      "r5": 61.6,
+      "h1": 49.49,
+      "mrr5": 57.04,
+      "tok": 228.9,
+      "ms": 10.67,
+      "by_cat": {
+        "adversarial": 51.1,
+        "multi-hop": 76.2,
+        "open-domain": 67.9,
+        "single-hop": 36.6,
+        "temporal": 35.6
+      }
+    },
+    "syn": {
+      "pass_pct": 100.0,
+      "hit1": 100.0,
+      "leaks": 0,
+      "med_ms": 9.98,
+      "mean_tok": 361.7
+    }
+  },
+  {
+    "name": "W4_c020_b30_k10",
+    "c6": {
+      "total": 86.342,
+      "quality": 90.374,
+      "cost_eff": 77.347,
+      "speed_eff": 76.101,
+      "mean_tokens": 234.3,
+      "eff_ms": 12.56,
+      "security_ok": true,
+      "pillars": {
+        "coding_project": 98.75,
+        "updates_negation": 94.66,
+        "long_horizon": 77.72
+      }
+    },
+    "c5": {
+      "total": 87.5,
+      "quality": 90.791,
+      "cost_eff": 78.445,
+      "speed_eff": 82.576,
+      "mean_tokens": 219.8,
+      "eff_ms": 8.44,
+      "security_ok": true,
+      "pillars": {
+        "coding_project": 100.0,
+        "updates_negation": 94.66,
+        "long_horizon": 77.72
+      }
+    },
+    "suites": {
+      "DevBench": {
+        "quality": 100.0,
+        "r5": 100.0,
+        "hit1": 100.0,
+        "mrr5": 100.0,
+        "mean_tokens": 265.9,
+        "eff_ms": 5.4
+      },
+      "XERJ": {
+        "quality": 91.481,
+        "r5": 91.11,
+        "hit1": 75.56,
+        "mrr5": 81.93,
+        "mean_tokens": 113.1,
+        "eff_ms": 4.8
+      },
+      "Negation": {
+        "quality": 97.833,
+        "r5": 98.33,
+        "hit1": 96.67,
+        "mrr5": 97.5,
+        "mean_tokens": 88.8,
+        "eff_ms": 4.89
+      },
+      "LoCoMo": {
+        "quality": 60.363,
+        "r5": 60.07,
+        "hit1": 47.0,
+        "mrr5": 55.04,
+        "mean_tokens": 226.2,
+        "eff_ms": 8.41
+      },
+      "LongMemEval-S": {
+        "quality": 95.069,
+        "r5": 94.44,
+        "hit1": 95.83,
+        "mrr5": 95.83,
+        "mean_tokens": 359.0,
+        "eff_ms": 21.74
+      },
+      "World4": {
+        "quality": 97.5,
+        "mean_tokens": 352.8,
+        "eff_ms": 30.13
+      }
+    },
+    "ts_locomo_dev": {
+      "q": 61.747,
+      "r5": 61.34,
+      "h1": 49.26,
+      "mrr5": 56.77,
+      "tok": 229.9,
+      "ms": 8.73,
+      "by_cat": {
+        "adversarial": 51.1,
+        "multi-hop": 76.2,
+        "open-domain": 67.7,
+        "single-hop": 36.1,
+        "temporal": 34.6
+      }
+    },
+    "syn": {
+      "pass_pct": 100.0,
+      "hit1": 100.0,
+      "leaks": 0,
+      "med_ms": 9.85,
+      "mean_tok": 361.7
+    }
+  },
+  {
+    "name": "W4_c020_b35_k10",
+    "c6": {
+      "total": 86.734,
+      "quality": 90.799,
+      "cost_eff": 77.245,
+      "speed_eff": 77.25,
+      "mean_tokens": 235.7,
+      "eff_ms": 11.78,
+      "security_ok": true,
+      "pillars": {
+        "coding_project": 100.0,
+        "updates_negation": 94.66,
+        "long_horizon": 77.74
+      }
+    },
+    "c5": {
+      "total": 87.65,
+      "quality": 90.799,
+      "cost_eff": 78.452,
+      "speed_eff": 84.001,
+      "mean_tokens": 219.7,
+      "eff_ms": 7.62,
+      "security_ok": true,
+      "pillars": {
+        "coding_project": 100.0,
+        "updates_negation": 94.66,
+        "long_horizon": 77.74
+      }
+    },
+    "suites": {
+      "DevBench": {
+        "quality": 100.0,
+        "r5": 100.0,
+        "hit1": 100.0,
+        "mrr5": 100.0,
+        "mean_tokens": 265.9,
+        "eff_ms": 5.4
+      },
+      "XERJ": {
+        "quality": 91.481,
+        "r5": 91.11,
+        "hit1": 75.56,
+        "mrr5": 81.93,
+        "mean_tokens": 113.1,
+        "eff_ms": 4.82
+      },
+      "Negation": {
+        "quality": 97.833,
+        "r5": 98.33,
+        "hit1": 96.67,
+        "mrr5": 97.5,
+        "mean_tokens": 88.8,
+        "eff_ms": 4.8
+      },
+      "LoCoMo": {
+        "quality": 60.413,
+        "r5": 60.09,
+        "hit1": 47.34,
+        "mrr5": 55.18,
+        "mean_tokens": 225.7,
+        "eff_ms": 8.41
+      },
+      "LongMemEval-S": {
+        "quality": 95.069,
+        "r5": 94.44,
+        "hit1": 95.83,
+        "mrr5": 95.83,
+        "mean_tokens": 359.0,
+        "eff_ms": 16.88
+      },
+      "World4": {
+        "quality": 100.0,
+        "mean_tokens": 361.5,
+        "eff_ms": 30.37
+      }
+    },
+    "ts_locomo_dev": {
+      "q": 61.8,
+      "r5": 61.36,
+      "h1": 49.6,
+      "mrr5": 56.93,
+      "tok": 229.4,
+      "ms": 8.36,
+      "by_cat": {
+        "adversarial": 51.1,
+        "multi-hop": 76.2,
+        "open-domain": 67.7,
+        "single-hop": 36.2,
+        "temporal": 34.6
+      }
+    },
+    "syn": {
+      "pass_pct": 100.0,
+      "hit1": 100.0,
+      "leaks": 0,
+      "med_ms": 9.98,
+      "mean_tok": 361.7
+    }
+  },
+  {
+    "name": "W4_c025_b30_k15",
+    "c6": {
+      "total": 86.47,
+      "quality": 90.426,
+      "cost_eff": 77.245,
+      "speed_eff": 77.23,
+      "mean_tokens": 235.7,
+      "eff_ms": 11.79,
+      "security_ok": true,
+      "pillars": {
+        "coding_project": 98.75,
+        "updates_negation": 94.66,
+        "long_horizon": 77.87
+      }
+    },
+    "c5": {
+      "total": 87.662,
+      "quality": 90.843,
+      "cost_eff": 78.452,
+      "speed_eff": 83.816,
+      "mean_tokens": 219.7,
+      "eff_ms": 7.72,
+      "security_ok": true,
+      "pillars": {
+        "coding_project": 100.0,
+        "updates_negation": 94.66,
+        "long_horizon": 77.87
+      }
+    },
+    "suites": {
+      "DevBench": {
+        "quality": 100.0,
+        "r5": 100.0,
+        "hit1": 100.0,
+        "mrr5": 100.0,
+        "mean_tokens": 265.9,
+        "eff_ms": 5.43
+      },
+      "XERJ": {
+        "quality": 91.481,
+        "r5": 91.11,
+        "hit1": 75.56,
+        "mrr5": 81.93,
+        "mean_tokens": 113.1,
+        "eff_ms": 4.76
+      },
+      "Negation": {
+        "quality": 97.833,
+        "r5": 98.33,
+        "hit1": 96.67,
+        "mrr5": 97.5,
+        "mean_tokens": 88.8,
+        "eff_ms": 4.97
+      },
+      "LoCoMo": {
+        "quality": 60.675,
+        "r5": 60.42,
+        "hit1": 47.11,
+        "mrr5": 55.15,
+        "mean_tokens": 225.5,
+        "eff_ms": 8.61
+      },
+      "LongMemEval-S": {
+        "quality": 95.069,
+        "r5": 94.44,
+        "hit1": 95.83,
+        "mrr5": 95.83,
+        "mean_tokens": 359.2,
+        "eff_ms": 17.14
+      },
+      "World4": {
+        "quality": 97.5,
+        "mean_tokens": 361.5,
+        "eff_ms": 29.85
+      }
+    },
+    "ts_locomo_dev": {
+      "q": 62.028,
+      "r5": 61.6,
+      "h1": 49.38,
+      "mrr5": 56.95,
+      "tok": 229.5,
+      "ms": 9.29,
+      "by_cat": {
+        "adversarial": 50.7,
+        "multi-hop": 76.2,
+        "open-domain": 67.9,
+        "single-hop": 36.6,
+        "temporal": 35.6
+      }
+    },
+    "syn": {
+      "pass_pct": 100.0,
+      "hit1": 100.0,
+      "leaks": 0,
+      "med_ms": 9.94,
+      "mean_tok": 361.7
+    }
+  },
+  {
+    "name": "W4_c025_b30_prf22",
+    "c6": {
+      "total": 86.458,
+      "quality": 90.408,
+      "cost_eff": 77.389,
+      "speed_eff": 76.943,
+      "mean_tokens": 233.7,
+      "eff_ms": 11.99,
+      "security_ok": true,
+      "pillars": {
+        "coding_project": 98.75,
+        "updates_negation": 94.66,
+        "long_horizon": 77.82
+      }
+    },
+    "c5": {
+      "total": 87.638,
+      "quality": 90.825,
+      "cost_eff": 78.489,
+      "speed_eff": 83.63,
+      "mean_tokens": 219.2,
+      "eff_ms": 7.83,
+      "security_ok": true,
+      "pillars": {
+        "coding_project": 100.0,
+        "updates_negation": 94.66,
+        "long_horizon": 77.82
+      }
+    },
+    "suites": {
+      "DevBench": {
+        "quality": 100.0,
+        "r5": 100.0,
+        "hit1": 100.0,
+        "mrr5": 100.0,
+        "mean_tokens": 265.9,
+        "eff_ms": 5.43
+      },
+      "XERJ": {
+        "quality": 91.481,
+        "r5": 91.11,
+        "hit1": 75.56,
+        "mrr5": 81.93,
+        "mean_tokens": 113.1,
+        "eff_ms": 4.95
+      },
+      "Negation": {
+        "quality": 97.833,
+        "r5": 98.33,
+        "hit1": 96.67,
+        "mrr5": 97.5,
+        "mean_tokens": 88.8,
+        "eff_ms": 5.16
+      },
+      "LoCoMo": {
+        "quality": 60.567,
+        "r5": 60.32,
+        "hit1": 47.11,
+        "mrr5": 55.12,
+        "mean_tokens": 228.0,
+        "eff_ms": 8.63
+      },
+      "LongMemEval-S": {
+        "quality": 95.069,
+        "r5": 94.44,
+        "hit1": 95.83,
+        "mrr5": 95.83,
+        "mean_tokens": 353.8,
+        "eff_ms": 17.38
+      },
+      "World4": {
+        "quality": 97.5,
+        "mean_tokens": 352.8,
+        "eff_ms": 30.37
+      }
+    },
+    "ts_locomo_dev": {
+      "q": 61.939,
+      "r5": 61.56,
+      "h1": 49.38,
+      "mrr5": 56.87,
+      "tok": 232.0,
+      "ms": 8.49,
+      "by_cat": {
+        "adversarial": 50.4,
+        "multi-hop": 76.2,
+        "open-domain": 67.7,
+        "single-hop": 36.9,
+        "temporal": 35.6
+      }
+    },
+    "syn": {
+      "pass_pct": 100.0,
+      "hit1": 100.0,
+      "leaks": 0,
+      "med_ms": 9.77,
+      "mean_tok": 361.7
+    }
+  },
+  {
+    "name": "W4_c025_b30_back",
+    "c6": {
+      "total": 86.5,
+      "quality": 90.424,
+      "cost_eff": 77.378,
+      "speed_eff": 77.277,
+      "mean_tokens": 233.9,
+      "eff_ms": 11.76,
+      "security_ok": true,
+      "pillars": {
+        "coding_project": 98.75,
+        "updates_negation": 94.66,
+        "long_horizon": 77.86
+      }
+    },
+    "c5": {
+      "total": 87.68,
+      "quality": 90.84,
+      "cost_eff": 78.478,
+      "speed_eff": 83.96,
+      "mean_tokens": 219.4,
+      "eff_ms": 7.64,
+      "security_ok": true,
+      "pillars": {
+        "coding_project": 100.0,
+        "updates_negation": 94.66,
+        "long_horizon": 77.86
+      }
+    },
+    "suites": {
+      "DevBench": {
+        "quality": 100.0,
+        "r5": 100.0,
+        "hit1": 100.0,
+        "mrr5": 100.0,
+        "mean_tokens": 265.9,
+        "eff_ms": 5.33
+      },
+      "XERJ": {
+        "quality": 91.481,
+        "r5": 91.11,
+        "hit1": 75.56,
+        "mrr5": 81.93,
+        "mean_tokens": 113.1,
+        "eff_ms": 4.74
+      },
+      "Negation": {
+        "quality": 97.833,
+        "r5": 98.33,
+        "hit1": 96.67,
+        "mrr5": 97.5,
+        "mean_tokens": 88.8,
+        "eff_ms": 4.9
+      },
+      "LoCoMo": {
+        "quality": 60.659,
+        "r5": 60.36,
+        "hit1": 47.11,
+        "mrr5": 55.22,
+        "mean_tokens": 225.5,
+        "eff_ms": 8.44
+      },
+      "LongMemEval-S": {
+        "quality": 95.069,
+        "r5": 94.44,
+        "hit1": 95.83,
+        "mrr5": 95.83,
+        "mean_tokens": 357.2,
+        "eff_ms": 17.11
+      },
+      "World4": {
+        "quality": 97.5,
+        "mean_tokens": 352.8,
+        "eff_ms": 30.05
+      }
+    },
+    "ts_locomo_dev": {
+      "q": 61.947,
+      "r5": 61.49,
+      "h1": 49.38,
+      "mrr5": 56.97,
+      "tok": 229.6,
+      "ms": 8.78,
+      "by_cat": {
+        "adversarial": 50.7,
+        "multi-hop": 76.2,
+        "open-domain": 67.7,
+        "single-hop": 36.6,
+        "temporal": 35.6
+      }
+    },
+    "syn": {
+      "pass_pct": 100.0,
+      "hit1": 100.0,
+      "leaks": 0,
+      "med_ms": 10.08,
+      "mean_tok": 361.7
+    }
+  }
+]

@@ -1,0 +1,674 @@
+{
+  "locked_write_meta": {
+    "model": "onnx-community/SmolLM2-360M-Instruct-ONNX",
+    "model_file": "onnx/model_int8.onnx",
+    "model_mb": 346.3,
+    "with_dates": false,
+    "total_write_s": 303.36,
+    "total_passages": 1487,
+    "total_episodes": 180,
+    "avg_ms_per_passage": 204.0
+  },
+  "locked_eval": {
+    "base_no_trackB": {
+      "suite": "LoCoMo",
+      "quality": 57.514,
+      "r5": 56.8,
+      "r10": 56.8,
+      "hit1": 45.87,
+      "hit5": 64.55,
+      "mrr5": 53.44,
+      "pref5": null,
+      "neg_clean": null,
+      "mean_returned": 3.82,
+      "empty_pct": 2.37,
+      "mean_tokens": 197.0,
+      "median_ms": 8.79,
+      "p95_ms": 11.25,
+      "eff_ms": 9.77,
+      "by_cat": {
+        "adversarial": {
+          "n": 272,
+          "mean_ret": 3.56,
+          "empty_pct": 11.4,
+          "r5": 45.6,
+          "h1": 32.7
+        },
+        "multi-hop": {
+          "n": 180,
+          "mean_ret": 3.3,
+          "empty_pct": 3.3,
+          "r5": 71.8,
+          "h1": 63.9
+        },
+        "open-domain": {
+          "n": 480,
+          "mean_ret": 3.75,
+          "empty_pct": 2.5,
+          "r5": 62.5,
+          "h1": 46.7
+        },
+        "single-hop": {
+          "n": 172,
+          "mean_ret": 4.36,
+          "empty_pct": 1.2,
+          "r5": 33.4,
+          "h1": 32.0
+        },
+        "temporal": {
+          "n": 53,
+          "mean_ret": 4.4,
+          "empty_pct": 1.9,
+          "r5": 29.4,
+          "h1": 21.6
+        }
+      }
+    },
+    "trackB_ep_rerank_w020": {
+      "suite": "LoCoMo",
+      "quality": 57.562,
+      "r5": 56.84,
+      "r10": 56.84,
+      "hit1": 45.87,
+      "hit5": 64.67,
+      "mrr5": 53.47,
+      "pref5": null,
+      "neg_clean": null,
+      "mean_returned": 3.82,
+      "empty_pct": 2.37,
+      "mean_tokens": 197.0,
+      "median_ms": 6.75,
+      "p95_ms": 8.64,
+      "eff_ms": 7.51,
+      "by_cat": {
+        "adversarial": {
+          "n": 272,
+          "mean_ret": 3.56,
+          "empty_pct": 11.4,
+          "r5": 45.6,
+          "h1": 32.7
+        },
+        "multi-hop": {
+          "n": 180,
+          "mean_ret": 3.3,
+          "empty_pct": 3.3,
+          "r5": 71.8,
+          "h1": 63.9
+        },
+        "open-domain": {
+          "n": 480,
+          "mean_ret": 3.75,
+          "empty_pct": 2.5,
+          "r5": 62.5,
+          "h1": 46.7
+        },
+        "single-hop": {
+          "n": 172,
+          "mean_ret": 4.36,
+          "empty_pct": 1.2,
+          "r5": 33.6,
+          "h1": 32.0
+        },
+        "temporal": {
+          "n": 53,
+          "mean_ret": 4.4,
+          "empty_pct": 1.9,
+          "r5": 29.4,
+          "h1": 21.6
+        }
+      }
+    },
+    "trackB_ep_rerank_w045": {
+      "suite": "LoCoMo",
+      "quality": 57.772,
+      "r5": 57.07,
+      "r10": 57.07,
+      "hit1": 45.87,
+      "hit5": 65.01,
+      "mrr5": 53.54,
+      "pref5": null,
+      "neg_clean": null,
+      "mean_returned": 3.82,
+      "empty_pct": 2.37,
+      "mean_tokens": 197.0,
+      "median_ms": 6.75,
+      "p95_ms": 8.64,
+      "eff_ms": 7.51,
+      "by_cat": {
+        "adversarial": {
+          "n": 272,
+          "mean_ret": 3.56,
+          "empty_pct": 11.4,
+          "r5": 45.6,
+          "h1": 32.7
+        },
+        "multi-hop": {
+          "n": 180,
+          "mean_ret": 3.3,
+          "empty_pct": 3.3,
+          "r5": 71.8,
+          "h1": 63.9
+        },
+        "open-domain": {
+          "n": 480,
+          "mean_ret": 3.75,
+          "empty_pct": 2.5,
+          "r5": 62.9,
+          "h1": 46.7
+        },
+        "single-hop": {
+          "n": 172,
+          "mean_ret": 4.36,
+          "empty_pct": 1.2,
+          "r5": 33.6,
+          "h1": 32.0
+        },
+        "temporal": {
+          "n": 53,
+          "mean_ret": 4.4,
+          "empty_pct": 1.9,
+          "r5": 29.4,
+          "h1": 21.6
+        }
+      }
+    },
+    "trackB_ep_rerank_w080": {
+      "suite": "LoCoMo",
+      "quality": 56.968,
+      "r5": 56.43,
+      "r10": 56.43,
+      "hit1": 43.94,
+      "hit5": 64.33,
+      "mrr5": 52.27,
+      "pref5": null,
+      "neg_clean": null,
+      "mean_returned": 3.82,
+      "empty_pct": 2.37,
+      "mean_tokens": 197.0,
+      "median_ms": 6.75,
+      "p95_ms": 8.64,
+      "eff_ms": 7.51,
+      "by_cat": {
+        "adversarial": {
+          "n": 272,
+          "mean_ret": 3.56,
+          "empty_pct": 11.4,
+          "r5": 45.6,
+          "h1": 32.7
+        },
+        "multi-hop": {
+          "n": 180,
+          "mean_ret": 3.3,
+          "empty_pct": 3.3,
+          "r5": 71.0,
+          "h1": 60.0
+        },
+        "open-domain": {
+          "n": 480,
+          "mean_ret": 3.75,
+          "empty_pct": 2.5,
+          "r5": 62.4,
+          "h1": 44.4
+        },
+        "single-hop": {
+          "n": 172,
+          "mean_ret": 4.36,
+          "empty_pct": 1.2,
+          "r5": 32.7,
+          "h1": 32.6
+        },
+        "temporal": {
+          "n": 53,
+          "mean_ret": 4.4,
+          "empty_pct": 1.9,
+          "r5": 29.4,
+          "h1": 21.6
+        }
+      }
+    },
+    "trackB_ep_rerank_lock1_w045": {
+      "suite": "LoCoMo",
+      "quality": 57.772,
+      "r5": 57.07,
+      "r10": 57.07,
+      "hit1": 45.87,
+      "hit5": 65.01,
+      "mrr5": 53.54,
+      "pref5": null,
+      "neg_clean": null,
+      "mean_returned": 3.82,
+      "empty_pct": 2.37,
+      "mean_tokens": 197.0,
+      "median_ms": 6.75,
+      "p95_ms": 8.64,
+      "eff_ms": 7.51,
+      "by_cat": {
+        "adversarial": {
+          "n": 272,
+          "mean_ret": 3.56,
+          "empty_pct": 11.4,
+          "r5": 45.6,
+          "h1": 32.7
+        },
+        "multi-hop": {
+          "n": 180,
+          "mean_ret": 3.3,
+          "empty_pct": 3.3,
+          "r5": 71.8,
+          "h1": 63.9
+        },
+        "open-domain": {
+          "n": 480,
+          "mean_ret": 3.75,
+          "empty_pct": 2.5,
+          "r5": 62.9,
+          "h1": 46.7
+        },
+        "single-hop": {
+          "n": 172,
+          "mean_ret": 4.36,
+          "empty_pct": 1.2,
+          "r5": 33.6,
+          "h1": 32.0
+        },
+        "temporal": {
+          "n": 53,
+          "mean_ret": 4.4,
+          "empty_pct": 1.9,
+          "r5": 29.4,
+          "h1": 21.6
+        }
+      }
+    },
+    "trackB_ep_rerank_lock1_w080": {
+      "suite": "LoCoMo",
+      "quality": 57.407,
+      "r5": 56.66,
+      "r10": 56.66,
+      "hit1": 45.87,
+      "hit5": 64.55,
+      "mrr5": 53.34,
+      "pref5": null,
+      "neg_clean": null,
+      "mean_returned": 3.82,
+      "empty_pct": 2.37,
+      "mean_tokens": 197.0,
+      "median_ms": 6.75,
+      "p95_ms": 8.64,
+      "eff_ms": 7.51,
+      "by_cat": {
+        "adversarial": {
+          "n": 272,
+          "mean_ret": 3.56,
+          "empty_pct": 11.4,
+          "r5": 45.6,
+          "h1": 32.7
+        },
+        "multi-hop": {
+          "n": 180,
+          "mean_ret": 3.3,
+          "empty_pct": 3.3,
+          "r5": 71.0,
+          "h1": 63.9
+        },
+        "open-domain": {
+          "n": 480,
+          "mean_ret": 3.75,
+          "empty_pct": 2.5,
+          "r5": 62.8,
+          "h1": 46.7
+        },
+        "single-hop": {
+          "n": 172,
+          "mean_ret": 4.36,
+          "empty_pct": 1.2,
+          "r5": 32.7,
+          "h1": 32.0
+        },
+        "temporal": {
+          "n": 53,
+          "mean_ret": 4.4,
+          "empty_pct": 1.9,
+          "r5": 29.4,
+          "h1": 21.6
+        }
+      }
+    }
+  },
+  "dated_write_meta": {
+    "model": "onnx-community/SmolLM2-360M-Instruct-ONNX",
+    "model_file": "onnx/model_int8.onnx",
+    "model_mb": 346.3,
+    "with_dates": true,
+    "total_write_s": 292.45,
+    "total_passages": 1487,
+    "total_episodes": 180,
+    "avg_ms_per_passage": 196.7
+  },
+  "dated_eval": {
+    "base_no_trackB": {
+      "suite": "LoCoMo",
+      "quality": 57.514,
+      "r5": 56.8,
+      "r10": 56.8,
+      "hit1": 45.87,
+      "hit5": 64.55,
+      "mrr5": 53.44,
+      "pref5": null,
+      "neg_clean": null,
+      "mean_returned": 3.81,
+      "empty_pct": 2.37,
+      "mean_tokens": 199.8,
+      "median_ms": 6.96,
+      "p95_ms": 10.72,
+      "eff_ms": 8.46,
+      "by_cat": {
+        "adversarial": {
+          "n": 272,
+          "mean_ret": 3.56,
+          "empty_pct": 11.4,
+          "r5": 45.6,
+          "h1": 32.7
+        },
+        "multi-hop": {
+          "n": 180,
+          "mean_ret": 3.29,
+          "empty_pct": 3.3,
+          "r5": 71.8,
+          "h1": 63.9
+        },
+        "open-domain": {
+          "n": 480,
+          "mean_ret": 3.75,
+          "empty_pct": 2.5,
+          "r5": 62.5,
+          "h1": 46.7
+        },
+        "single-hop": {
+          "n": 172,
+          "mean_ret": 4.36,
+          "empty_pct": 1.2,
+          "r5": 33.4,
+          "h1": 32.0
+        },
+        "temporal": {
+          "n": 53,
+          "mean_ret": 4.4,
+          "empty_pct": 1.9,
+          "r5": 29.4,
+          "h1": 21.6
+        }
+      }
+    },
+    "trackB_ep_rerank_w020": {
+      "suite": "LoCoMo",
+      "quality": 57.514,
+      "r5": 56.8,
+      "r10": 56.8,
+      "hit1": 45.87,
+      "hit5": 64.55,
+      "mrr5": 53.44,
+      "pref5": null,
+      "neg_clean": null,
+      "mean_returned": 3.81,
+      "empty_pct": 2.37,
+      "mean_tokens": 199.7,
+      "median_ms": 7.06,
+      "p95_ms": 10.95,
+      "eff_ms": 8.62,
+      "by_cat": {
+        "adversarial": {
+          "n": 272,
+          "mean_ret": 3.56,
+          "empty_pct": 11.4,
+          "r5": 45.6,
+          "h1": 32.7
+        },
+        "multi-hop": {
+          "n": 180,
+          "mean_ret": 3.29,
+          "empty_pct": 3.3,
+          "r5": 71.8,
+          "h1": 63.9
+        },
+        "open-domain": {
+          "n": 480,
+          "mean_ret": 3.75,
+          "empty_pct": 2.5,
+          "r5": 62.5,
+          "h1": 46.7
+        },
+        "single-hop": {
+          "n": 172,
+          "mean_ret": 4.36,
+          "empty_pct": 1.2,
+          "r5": 33.4,
+          "h1": 32.0
+        },
+        "temporal": {
+          "n": 53,
+          "mean_ret": 4.4,
+          "empty_pct": 1.9,
+          "r5": 29.4,
+          "h1": 21.6
+        }
+      }
+    },
+    "trackB_ep_rerank_w045": {
+      "suite": "LoCoMo",
+      "quality": 57.692,
+      "r5": 56.95,
+      "r10": 56.95,
+      "hit1": 45.98,
+      "hit5": 64.89,
+      "mrr5": 53.57,
+      "pref5": null,
+      "neg_clean": null,
+      "mean_returned": 3.81,
+      "empty_pct": 2.37,
+      "mean_tokens": 199.7,
+      "median_ms": 7.06,
+      "p95_ms": 10.95,
+      "eff_ms": 8.62,
+      "by_cat": {
+        "adversarial": {
+          "n": 272,
+          "mean_ret": 3.56,
+          "empty_pct": 11.4,
+          "r5": 45.6,
+          "h1": 32.7
+        },
+        "multi-hop": {
+          "n": 180,
+          "mean_ret": 3.29,
+          "empty_pct": 3.3,
+          "r5": 72.4,
+          "h1": 64.4
+        },
+        "open-domain": {
+          "n": 480,
+          "mean_ret": 3.75,
+          "empty_pct": 2.5,
+          "r5": 62.5,
+          "h1": 46.7
+        },
+        "single-hop": {
+          "n": 172,
+          "mean_ret": 4.36,
+          "empty_pct": 1.2,
+          "r5": 33.6,
+          "h1": 32.0
+        },
+        "temporal": {
+          "n": 53,
+          "mean_ret": 4.4,
+          "empty_pct": 1.9,
+          "r5": 29.4,
+          "h1": 21.6
+        }
+      }
+    },
+    "trackB_ep_rerank_w080": {
+      "suite": "LoCoMo",
+      "quality": 57.379,
+      "r5": 56.72,
+      "r10": 56.72,
+      "hit1": 44.62,
+      "hit5": 64.89,
+      "mrr5": 52.83,
+      "pref5": null,
+      "neg_clean": null,
+      "mean_returned": 3.81,
+      "empty_pct": 2.37,
+      "mean_tokens": 199.7,
+      "median_ms": 7.06,
+      "p95_ms": 10.95,
+      "eff_ms": 8.62,
+      "by_cat": {
+        "adversarial": {
+          "n": 272,
+          "mean_ret": 3.56,
+          "empty_pct": 11.4,
+          "r5": 46.0,
+          "h1": 32.4
+        },
+        "multi-hop": {
+          "n": 180,
+          "mean_ret": 3.29,
+          "empty_pct": 3.3,
+          "r5": 72.1,
+          "h1": 62.2
+        },
+        "open-domain": {
+          "n": 480,
+          "mean_ret": 3.75,
+          "empty_pct": 2.5,
+          "r5": 62.3,
+          "h1": 45.2
+        },
+        "single-hop": {
+          "n": 172,
+          "mean_ret": 4.36,
+          "empty_pct": 1.2,
+          "r5": 33.3,
+          "h1": 32.0
+        },
+        "temporal": {
+          "n": 53,
+          "mean_ret": 4.4,
+          "empty_pct": 1.9,
+          "r5": 29.4,
+          "h1": 19.6
+        }
+      }
+    },
+    "trackB_ep_rerank_lock1_w045": {
+      "suite": "LoCoMo",
+      "quality": 57.678,
+      "r5": 56.95,
+      "r10": 56.95,
+      "hit1": 45.87,
+      "hit5": 64.89,
+      "mrr5": 53.51,
+      "pref5": null,
+      "neg_clean": null,
+      "mean_returned": 3.81,
+      "empty_pct": 2.37,
+      "mean_tokens": 199.7,
+      "median_ms": 7.06,
+      "p95_ms": 10.95,
+      "eff_ms": 8.62,
+      "by_cat": {
+        "adversarial": {
+          "n": 272,
+          "mean_ret": 3.56,
+          "empty_pct": 11.4,
+          "r5": 45.6,
+          "h1": 32.7
+        },
+        "multi-hop": {
+          "n": 180,
+          "mean_ret": 3.29,
+          "empty_pct": 3.3,
+          "r5": 72.4,
+          "h1": 63.9
+        },
+        "open-domain": {
+          "n": 480,
+          "mean_ret": 3.75,
+          "empty_pct": 2.5,
+          "r5": 62.5,
+          "h1": 46.7
+        },
+        "single-hop": {
+          "n": 172,
+          "mean_ret": 4.36,
+          "empty_pct": 1.2,
+          "r5": 33.6,
+          "h1": 32.0
+        },
+        "temporal": {
+          "n": 53,
+          "mean_ret": 4.4,
+          "empty_pct": 1.9,
+          "r5": 29.4,
+          "h1": 21.6
+        }
+      }
+    },
+    "trackB_ep_rerank_lock1_w080": {
+      "suite": "LoCoMo",
+      "quality": 57.535,
+      "r5": 56.72,
+      "r10": 56.72,
+      "hit1": 45.87,
+      "hit5": 64.89,
+      "mrr5": 53.45,
+      "pref5": null,
+      "neg_clean": null,
+      "mean_returned": 3.81,
+      "empty_pct": 2.37,
+      "mean_tokens": 199.7,
+      "median_ms": 7.06,
+      "p95_ms": 10.95,
+      "eff_ms": 8.62,
+      "by_cat": {
+        "adversarial": {
+          "n": 272,
+          "mean_ret": 3.56,
+          "empty_pct": 11.4,
+          "r5": 46.0,
+          "h1": 32.7
+        },
+        "multi-hop": {
+          "n": 180,
+          "mean_ret": 3.29,
+          "empty_pct": 3.3,
+          "r5": 72.1,
+          "h1": 63.9
+        },
+        "open-domain": {
+          "n": 480,
+          "mean_ret": 3.75,
+          "empty_pct": 2.5,
+          "r5": 62.3,
+          "h1": 46.7
+        },
+        "single-hop": {
+          "n": 172,
+          "mean_ret": 4.36,
+          "empty_pct": 1.2,
+          "r5": 33.3,
+          "h1": 32.0
+        },
+        "temporal": {
+          "n": 53,
+          "mean_ret": 4.4,
+          "empty_pct": 1.9,
+          "r5": 29.4,
+          "h1": 21.6
+        }
+      }
+    }
+  }
+}

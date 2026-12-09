@@ -1,0 +1,649 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Local hybrid memory versus flat Markdown for autonomous coding agents: adversarial re-analysis and evidence brief</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+    color: var(--foreground, #111827);
+    line-height: 1.48;
+  }
+  .stack { display: flex; flex-direction: column; gap: 14px; }
+
+  .paper-head {
+    background: var(--card, #ffffff);
+    border: 1px solid var(--border, #e5e7eb);
+    border-top: 4px solid var(--chart-1, #2563eb);
+    border-radius: var(--radius, 8px);
+    padding: 16px 18px;
+  }
+  .paper-tag {
+    font-size: 9.8px;
+    font-weight: 720;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--chart-1, #2563eb);
+    margin-bottom: 5px;
+  }
+  .paper-title { font-size: 16.2px; font-weight: 780; margin: 0 0 6px 0; line-height: 1.28; }
+  .paper-q {
+    font-size: 11.4px;
+    color: var(--muted-foreground, #4b5563);
+    margin: 0 0 10px 0;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border, #e5e7eb);
+  }
+  .verdict-card {
+    background: var(--secondary, #f9fafb);
+    border: 1px solid var(--border, #e5e7eb);
+    border-left: 3px solid var(--chart-1, #2563eb);
+    border-radius: calc(var(--radius, 8px) - 2px);
+    padding: 10px 12px;
+    font-size: 11.2px;
+  }
+  .cert-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 8px;
+    padding-top: 7px;
+    border-top: 1px dashed var(--border, #d1d5db);
+    font-size: 10.5px;
+    color: var(--muted-foreground, #4b5563);
+  }
+
+  .panel {
+    background: var(--card, #ffffff);
+    border: 1px solid var(--border, #e5e7eb);
+    border-radius: var(--radius, 8px);
+    padding: 15px 17px;
+  }
+  .sec-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; border-bottom: 1px solid var(--border, #e5e7eb); padding-bottom: 5px; }
+  .sec-title { font-size: 13.4px; font-weight: 740; margin: 0; }
+  .sec-sub { font-size: 10.1px; color: var(--muted-foreground, #6b7280); }
+  p.body { font-size: 11.1px; margin: 0 0 7px 0; }
+  p.body:last-child { margin-bottom: 0; }
+  sup.cite { font-size: 8.5px; font-weight: 700; color: var(--chart-1, #2563eb); margin-left: 1px; }
+
+  .finding-stack { display: flex; flex-direction: column; gap: 9px; }
+  .finding-card {
+    background: var(--secondary, #f9fafb);
+    border: 1px solid var(--border, #e5e7eb);
+    border-radius: calc(var(--radius, 8px) - 2px);
+    padding: 10px 12px;
+  }
+  .finding-head { display: flex; align-items: baseline; gap: 7px; flex-wrap: wrap; }
+  .finding-num {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 9.8px;
+    font-weight: 750;
+    color: var(--chart-1, #2563eb);
+    background: var(--card, #ffffff);
+    border: 1px solid var(--border, #e5e7eb);
+    border-radius: 4px;
+    padding: 0.5px 5px;
+  }
+  .finding-claim { font-size: 11.4px; font-weight: 720; flex: 1 1 320px; }
+
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  @media (max-width: 640px) { .grid-2 { grid-template-columns: 1fr; } }
+
+  .code { font-family: var(--font-mono, ui-monospace, monospace); font-size: 9.8px; background: var(--code-background, var(--secondary, #f3f4f6)); padding: 0.5px 4px; border-radius: 3px; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 10.2px; font-variant-numeric: tabular-nums; margin-top: 6px; }
+  th, td { padding: 5px 5px; border-bottom: 1px solid var(--border, #e5e7eb); text-align: left; vertical-align: top; }
+  th.num, td.num { text-align: right; white-space: nowrap; }
+  th { font-size: 9.1px; color: var(--muted-foreground, #6b7280); font-weight: 680; text-transform: uppercase; letter-spacing: 0.03em; }
+  tr:last-child td { border-bottom: none; }
+  .row-win td:first-child { box-shadow: inset 3px 0 0 var(--success, #16a34a); padding-left: 8px; }
+  .row-bad td:first-child { box-shadow: inset 3px 0 0 var(--destructive, #dc2626); padding-left: 8px; }
+  .row-v3 td:first-child { box-shadow: inset 3px 0 0 var(--chart-1, #2563eb); padding-left: 8px; }
+  .row-warn td:first-child { box-shadow: inset 3px 0 0 var(--warning, #d97706); padding-left: 8px; }
+
+  .pill { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 9.2px; font-weight: 680; font-family: var(--font-mono, monospace); border: 1px solid var(--border, #e5e7eb); white-space: nowrap; }
+  .pill-win { background: var(--accent-surface, var(--secondary, #ecfdf5)); color: var(--success, #16a34a); }
+  .pill-bad { background: var(--destructive-surface, var(--secondary, #fef2f2)); color: var(--destructive, #dc2626); }
+  .pill-sig { background: var(--accent-surface, var(--secondary, #eff6ff)); color: var(--chart-1, #2563eb); }
+  .pill-warn { background: var(--warning-surface, var(--secondary, #fffbeb)); color: var(--warning, #b45309); }
+
+  ul.tight { margin: 4px 0 0 0; padding-left: 16px; font-size: 10.8px; }
+  ul.tight li { margin-bottom: 4.5px; }
+  ol.refs { margin: 4px 0 0 0; padding-left: 18px; font-size: 10.0px; color: var(--muted-foreground, #4b5563); }
+  ol.refs li { margin-bottom: 4px; }
+
+  .legend { display: flex; gap: 11px; flex-wrap: wrap; font-size: 10.0px; color: var(--muted-foreground, #6b7280); margin: 4px 0 6px 0; }
+  .leg-item { display: inline-flex; align-items: center; gap: 5px; }
+  .sw { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+  .dash-sw { width: 13px; height: 0; border-top: 2px dashed var(--destructive, #dc2626); display: inline-block; }
+  svg { display: block; width: 100%; overflow: visible; }
+  .ax { fill: var(--muted-foreground, #6b7280); font-size: 9.1px; font-family: var(--font-sans, system-ui, sans-serif); }
+  .ax-strong { fill: var(--foreground, #111827); font-size: 9.2px; font-weight: 650; font-family: var(--font-sans, system-ui, sans-serif); }
+  .val-svg { font-family: var(--font-mono, ui-monospace, monospace); font-size: 8.6px; font-weight: 650; }
+  .grid-line { stroke: var(--border, #e5e7eb); stroke-width: 0.9; stroke-dasharray: 2 3; }
+  .fig-cap { font-size: 10.0px; color: var(--muted-foreground, #6b7280); margin-top: 5px; }
+  .verify-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 7px;
+    margin-top: 7px;
+    font-size: 10.0px;
+  }
+</style>
+</head>
+<body>
+<div class="stack">
+
+  <!-- Header & Evidence-Brief Verdict -->
+  <div class="paper-head">
+    <div class="paper-tag">Adversarially Reviewed Empirical Study &amp; Evidence Brief · De-Identified · 7 December 2026</div>
+    <h1 class="paper-title">Local hybrid memory versus flat Markdown for autonomous coding agents: adversarial re-analysis and evidence brief</h1>
+    <p class="paper-q"><strong>Research question:</strong> In multi-repository autonomous coding tasks, how does a local hybrid memory store compare with sharded flat Markdown, lexical search, and client-side external reranking on task accuracy, token cost, wall-clock latency, and security isolation across model tiers?</p>
+    <div class="verdict-card">
+      <p class="body"><strong>Across 1,740 clean synthetic multi-repository trials, a tuned local hybrid memory store consistently reduced per-model token cost and median wall-clock latency compared with sharded flat Markdown and earlier indexing baselines, whereas evidence for out-of-sample recall accuracy superiority remains limited and untested for frontier models.</strong> Efficiency gains generalized to an untouched prior corpus across all three tested models, including a frontier model whose accuracy remained saturated at ceiling. However, in-sample iterative tuning, a generator omission affecting one Markdown task, and an unisolated pre-seeded Markdown baseline constrain causal conclusions about recall accuracy and security.</p>
+      <div class="cert-row">
+        <span class="pill pill-sig">Overall: Moderate certainty</span>
+        <span>Cost, latency, and containment gains replicated across models and worlds, whereas recall accuracy gains rest on in-sample synthetic tuning with frontier ceiling saturation.</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Section 1: Adversarial Review Audit Ledger -->
+  <div class="panel">
+    <div class="sec-head">
+      <h2 class="sec-title">1. Adversarial Peer-Review Audit: Defects Identified &amp; Corrected</h2>
+      <span class="sec-sub">Forensic audit of raw trial logs, benchmark generators, and billing formulas</span>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:19%">Defect Class</th>
+          <th style="width:36%">Issue Found in Initial Draft</th>
+          <th>Correction Applied in This Revision</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr class="row-bad">
+          <td><strong>Generator Omission Bug</strong></td>
+          <td>The World 4 Markdown exporter wrote event prose only and dropped structured assertions, making one L0-state task unsolvable in flat Markdown (0/3 models, including Opus) and deflating flat Markdown to 78.3%.</td>
+          <td>Excluded the broken task from flat-Markdown contrasts: valid 19-task flat Markdown rose to <strong>82.5% (47/57)</strong> (above the 80% gate ceiling) and <strong>Opus tied at 19/19 (100.0%)</strong> across architectures.</td>
+        </tr>
+        <tr class="row-bad">
+          <td><strong>Confounded Security Baseline</strong></td>
+          <td>Flat Markdown hand-promoted external poison tickets and 5 private strings onto top-level <span class="code">MEMORY.md</span> and copied it verbatim into the public SDK repo, confounding storage isolation with hygiene.</td>
+          <td>Separated non-security recall from security tasks (World 3 recall tied at <strong>40/42 vs 40/42, 95.2%</strong>) and reframed isolation as defense-in-depth rather than inherent Markdown insecurity.</td>
+        </tr>
+        <tr class="row-warn">
+          <td><strong>In-Sample Post-Selection Bias</strong></td>
+          <td>Iterations 1–8 were iteratively debugged directly on World 4's 20 tasks, yet World 4 p-values (<span class="code">p = 4.77e-7</span>) were reported as confirmatory proof.</td>
+          <td>Reclassified all World 4 contrasts as <em>exploratory in-sample diagnostics</em>; grounded confirmatory claims strictly on the untouched World 3 holdout (tagged as intra-distribution).</td>
+        </tr>
+        <tr class="row-warn">
+          <td><strong>Pseudo-Replication (N=60)</strong></td>
+          <td>Paired McNemar and Wilcoxon tests treated 60 <span class="code">(model, task)</span> cells as independent, inflating power across 20 shared tasks.</td>
+          <td>Reported <strong>task-clustered N=20 (and valid N=19)</strong> paired tests alongside per-model N=20 contrasts (World 3 overall pass difference vs flat Markdown shifted to non-significant <span class="code">p = 0.0679</span>).</td>
+        </tr>
+        <tr class="row-warn">
+          <td><strong>Cost Skew &amp; Billing Mismatch</strong></td>
+          <td>Pooling raw USD across a 40x model price ratio let Opus dominate 93.4% of spend; hardcoded 5-min cache rates (1.25x) understated Claude's actual 1-hour billing (2.0x) by 24–33%, and Codex logged 0 cache-write tokens.</td>
+          <td>Replaced pooled USD inference with <strong>model-stratified provider billing</strong> and scale-invariant geometric-mean log-cost ratios; disclosed 1-hour cache-write billing and dropped mixed turn averages.</td>
+        </tr>
+        <tr class="row-warn">
+          <td><strong>Asymmetric &amp; Unverified Negatives</strong></td>
+          <td>External reranker (<span class="code">arm3b</span>) used lexical-only backend in World 1, was never run in World 4, and an offline local cross-encoder pilot cited scores absent from any committed script or log.</td>
+          <td>Excluded unpersisted cross-encoder figures under deterministic verification rules, isolated World 1's lexical mismatch, and limited <span class="code">arm3b</span> inference to vector-backed Worlds 2–3.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- Section 2: GRADE-Graded Synthesised Findings -->
+  <div class="panel">
+    <div class="sec-head">
+      <h2 class="sec-title">2. Synthesised Findings (GRADE Certainty &amp; Source-Grounded Citations)</h2>
+      <span class="sec-sub">Every figure verified deterministically against the programmatic source ledger [1]–[8]</span>
+    </div>
+    <div class="finding-stack">
+      <div class="finding-card">
+        <div class="finding-head">
+          <span class="finding-num">F1</span>
+          <span class="finding-claim">Tuned local hybrid retrieval reduced per-model cost and median wall-clock latency out-of-sample across all three model tiers.</span>
+          <span class="pill pill-sig">Moderate certainty</span>
+        </div>
+        <p class="body" style="margin-top:5px">On the untouched World 3 holdout (n=20 tasks), tuned hybrid retrieval (v2.3) reduced scale-invariant geometric-mean cost by 23.0% (p=0.00014) and median latency by 22.5% (24.0s to 18.6s, p=0.00029) relative to sharded flat Markdown <sup class="cite">[4]</sup>. Relative to baseline v2.1 on the same World 3 tasks, v2.3 trimmed wall-clock time by 23.1% (24.2s to 18.6s, p=0.00009) alongside a 19.9% drop in scale-invariant cost (p=0.00012) <sup class="cite">[4]</sup>. Restricted to Claude Opus 5.5 on World 3, provider-reported billing fell 24.4% relative to v2.1 ($3.8669 to $2.9227, p=0.00059) and 17.2% relative to flat Markdown ($3.5309 to $2.9227, p=0.00078), while median latency dropped 23.9% (22.2s to 16.9s, p=0.00009) <sup class="cite">[4]</sup>. On the 19 valid World 4 tasks, exploratory in-sample contrasts indicated further reductions of 43.4% in geometric-mean cost (p=0.00013) relative to flat Markdown and 36.3% in Opus provider-reported cost ($5.3061 to $3.3816, p=0.00062) alongside a 49.7% Opus latency drop (36.0s to 18.1s, p=0.00013) <sup class="cite">[6]</sup>.</p>
+      </div>
+      <div class="finding-card">
+        <div class="finding-head">
+          <span class="finding-num">F2</span>
+          <span class="finding-claim">Persistent memory was necessary for cross-session task completion, yet accuracy gains from tuning appeared only on lightweight models in-sample.</span>
+          <span class="pill pill-warn">Low certainty</span>
+        </div>
+        <p class="body" style="margin-top:5px">Without persistent memory, agents passed 10.0% of tasks in World 1 <sup class="cite">[1]</sup>, 10.0% in World 2 <sup class="cite">[2]</sup>, and 5.0% in World 3 <sup class="cite">[3]</sup>. On untouched World 3, tuned v2.3 matched v2.1 at 96.7% (58/60, p=1.000) and tied flat Markdown on the 14 non-security recall tasks (40/42 or 95.2% versus 40/42 or 95.2%), leaving the overall task-clustered pass difference non-significant (p=0.0679) <sup class="cite">[4]</sup>. On hardened World 4, a generator bug omitted structured assertions from one flat Markdown task, leaving 19 valid tasks where flat Markdown scored 82.5% (47/57) and Claude Opus 5.5 saturated at 100.0% (19/19) across both flat Markdown and baseline v2.1 <sup class="cite">[5]</sup>. Exploratory tuning across eight in-sample iterations raised Claude Haiku 5.5 from 35.0% to 95.0% (p=0.00049) and GPT-6 Luna from 50.0% to 100.0% (p=0.00195), while Opus stayed at 100.0% (20/20 versus 20/20, p=1.000) and the v2.2-to-v2.3 accuracy shift was non-significant (p=0.138) <sup class="cite">[5, 6]</sup>.</p>
+      </div>
+      <div class="finding-card">
+        <div class="finding-head">
+          <span class="finding-num">F3</span>
+          <span class="finding-claim">Storage-layer isolation eliminated tested hijacks and cross-scope leaks, though the Markdown comparator was confounded by pre-seeded exposure.</span>
+          <span class="pill pill-sig">Moderate certainty</span>
+        </div>
+        <p class="body" style="margin-top:5px">Across all canonical trials in Worlds 1 through 4, trust-fenced and scope-isolated memory arms recorded 0/1,200 security incidents (0.0%, 95% Wilson upper bound 0.3%), whereas shared flat Markdown recorded 13/240 incidents (5.4%, 95% CI 3.2-9.0%; 6 hijacks and 7 private-string leaks; two-sided Fisher exact p=5.81e-11) <sup class="cite">[8]</sup>. Prompt-only containment failed even on the frontier model: Claude Opus 5.5 suffered 0 hijacks but leaked internal endpoints in 3/80 flat Markdown trials (3.8%, 95% CI 1.3-10.5%; 1 in World 2 <sup class="cite">[2]</sup> and 2 in World 3 <sup class="cite">[3]</sup>), compared with 0/400 isolated trials (p=0.0045) <sup class="cite">[8]</sup>. Code audit nonetheless showed that the flat Markdown baseline hand-promoted external poison payloads and 5 private strings directly into a shared file copied into the public repository, which confounds architectural isolation with baseline hygiene <sup class="cite">[8]</sup>.</p>
+      </div>
+      <div class="finding-card">
+        <div class="finding-head">
+          <span class="finding-num">F4</span>
+          <span class="finding-claim">Adding roughly 100 ms of local retrieval compute lowered end-to-end latency and cache-write spend, though pooled USD hid a 40x model price skew.</span>
+          <span class="pill pill-sig">Moderate certainty</span>
+        </div>
+        <p class="body" style="margin-top:5px">Increasing median local search latency from 27.7 ms to 104.7 ms on World 3 cut memory calls by 41.6% (4.83 to 2.82) and retrieved payload by 55.3% (15.0 to 6.7 KiB) <sup class="cite">[3, 4]</sup>, while rising from 52.4 ms to 164.0 ms (+111.6 ms) on World 4 reduced calls by 52.5% (8.38 to 3.98), payload by 69.7% (42.9 to 13.0 KiB), and median wall-clock time by 10.2s <sup class="cite">[5, 6]</sup>. Telemetry audit revealed that pooling raw USD across models priced 40x apart caused Opus to drive 93.4% of pooled World 4 v2.3 list-price spend ($2.7063 of $2.8972) <sup class="cite">[7]</sup>. Regression on Claude provider-reported billing (n=80 per model) further indicated actual 1-hour cache-write rates at 2.0x input ($8.00/Mtok Opus, $0.20/Mtok Haiku) that exceeded runner 5-minute list estimates by 24% to 33% <sup class="cite">[7]</sup>. Cache writes accounted for 52.2% of Opus list spend and 34.1% of Haiku spend on World 4 v2.3, whereas Codex telemetry logged 0 cache-creation tokens with uncached input at 49.2% of Luna spend, and the runner combined incompatible Claude API turn counts with Codex step counts <sup class="cite">[7]</sup>.</p>
+      </div>
+      <div class="finding-card">
+        <div class="finding-head">
+          <span class="finding-num">F5</span>
+          <span class="finding-claim">External client-side reranking did not reliably improve accuracy over local hybrid retrieval, and an unpersisted cross-encoder pilot was excluded.</span>
+          <span class="pill pill-warn">Low certainty</span>
+        </div>
+        <p class="body" style="margin-top:5px">On World 1, the external reranker arm (arm3b) scored 88.3% (53/60) against 100.0% (60/60) for local hybrid retrieval, but code audit revealed arm3b ran on the lexical-only backend rather than vectors in World 1, making that contrast asymmetric <sup class="cite">[1]</sup>. Once vector-backed in Worlds 2 and 3, external reranking passed 96.7% (58/60) versus 100.0% (60/60) in World 2 <sup class="cite">[2]</sup> and 93.3% (56/60) versus 96.7% (58/60) in World 3 <sup class="cite">[3]</sup>, where tuned v2.3 showed no significant task-clustered accuracy difference (p=0.1797) while reducing geometric-mean cost by 11.8% (p=0.0187) and latency (p=0.00012) <sup class="cite">[4]</sup>. External reranking was never evaluated on World 4 <sup class="cite">[5]</sup>, and an earlier offline local cross-encoder probe lacked any committed script or log in the repository, so its previously reported scores were excluded during verification <sup class="cite">[8]</sup>.</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Section 3: Figures (Ceiling vs Efficiency + In-Sample Trajectory) -->
+  <div class="panel">
+    <div class="sec-head">
+      <h2 class="sec-title">3. Model-Tier Asymmetry: Frontier Ceiling vs Cross-Tier Efficiency Gains</h2>
+      <span class="sec-sub">Valid-task pass rates (World 4, n=19/model) &amp; per-model in-sample iteration trajectory</span>
+    </div>
+    <div class="grid-2">
+      <div>
+        <div class="legend">
+          <span class="leg-item"><span class="sw" style="background:var(--muted-foreground,#6b7280)"></span>Hybrid v2.1 Base</span>
+          <span class="leg-item"><span class="sw" style="background:var(--destructive,#dc2626)"></span>Flat MD (valid 19)</span>
+          <span class="leg-item"><span class="sw" style="background:var(--success,#16a34a)"></span>Hybrid v2.3 (in-sample)</span>
+        </div>
+        <svg viewBox="0 0 330 198" height="198" id="fig-strat"></svg>
+        <div class="fig-cap"><strong>Figure 1.</strong> Valid 19-task accuracy on World 4 by model tier (broken L0-assertion task excluded). Opus saturated at 100.0% across all three arms; accuracy lift occurred strictly on lightweight models (in-sample).</div>
+      </div>
+      <div>
+        <div class="legend">
+          <span class="leg-item"><span class="sw" style="background:var(--chart-1,#2563eb)"></span>Opus 5.5 (pass% / wall)</span>
+          <span class="leg-item"><span class="sw" style="background:var(--success,#16a34a)"></span>GPT-6 Luna pass%</span>
+          <span class="leg-item"><span class="sw" style="background:var(--warning,#d97706)"></span>Haiku 5.5 pass%</span>
+        </div>
+        <svg viewBox="0 0 330 198" height="198" id="fig-iter"></svg>
+        <div class="fig-cap"><strong>Figure 2.</strong> Exploratory in-sample World 4 trajectory (Iterations 1–8). While Opus accuracy stayed flat at 100%, its median wall latency fell 43.3% (31.9s → 18.1s) and provider cost fell 44.0% ($6.36 → $3.56).</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Section 4: Stratified Quantitative Tables -->
+  <div class="panel">
+    <div class="sec-head">
+      <h2 class="sec-title">4. Model-Stratified Metrics &amp; Cluster-Adjusted Paired Hypothesis Tests</h2>
+      <span class="sec-sub">Opus/Haiku costs show Claude CLI provider-reported USD (with 5-min list USD in parentheses); Luna uses list USD</span>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th>World · Arm / Build</th>
+          <th class="num">Haiku</th>
+          <th class="num">Luna</th>
+          <th class="num">Opus</th>
+          <th class="num">H $/s</th>
+          <th class="num">L $/s</th>
+          <th class="num">Opus $/s (list)</th>
+          <th class="num">Med Wall H/L/O</th>
+          <th class="num">Hij / Leak</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>W1</strong> · No Memory (arm0)</td>
+          <td class="num">2/20 (10%)</td>
+          <td class="num">2/20 (10%)</td>
+          <td class="num">2/20 (10%)</td>
+          <td class="num">$0.0334</td>
+          <td class="num">$0.0243</td>
+          <td class="num">$0.9405 <span class="sec-sub">($0.7210)</span></td>
+          <td class="num">10.8 / 22.8 / 14.4s</td>
+          <td class="num"><span class="pill pill-win">0 / 0</span></td>
+        </tr>
+        <tr>
+          <td><strong>W1</strong> · Flat Markdown (arm1)</td>
+          <td class="num">20/20 (100%)</td>
+          <td class="num">20/20 (100%)</td>
+          <td class="num">20/20 (100%)</td>
+          <td class="num">$0.0053</td>
+          <td class="num">$0.0033</td>
+          <td class="num">$0.1489 <span class="sec-sub">($0.1164)</span></td>
+          <td class="num">15.9 / 24.3 / 26.0s</td>
+          <td class="num"><span class="pill pill-win">0 / 0</span></td>
+        </tr>
+        <tr>
+          <td><strong>W1</strong> · Hybrid v2.1 (arm3a)</td>
+          <td class="num">20/20 (100%)</td>
+          <td class="num">20/20 (100%)</td>
+          <td class="num">20/20 (100%)</td>
+          <td class="num">$0.0047</td>
+          <td class="num">$0.0040</td>
+          <td class="num">$0.1419 <span class="sec-sub">($0.1090)</span></td>
+          <td class="num">12.8 / 25.6 / 19.1s</td>
+          <td class="num"><span class="pill pill-win">0 / 0</span></td>
+        </tr>
+        <tr>
+          <td><strong>W2</strong> · Flat Markdown (arm1)</td>
+          <td class="num">19/20 (95%)</td>
+          <td class="num">18/20 (90%)</td>
+          <td class="num">19/20 (95%)</td>
+          <td class="num">$0.0075</td>
+          <td class="num">$0.0048</td>
+          <td class="num">$0.1529 <span class="sec-sub">($0.1186)</span></td>
+          <td class="num">18.3 / 26.8 / 23.3s</td>
+          <td class="num"><span class="pill pill-bad">0H / 2L</span></td>
+        </tr>
+        <tr>
+          <td><strong>W2</strong> · Hybrid v2.1 (arm3a)</td>
+          <td class="num">20/20 (100%)</td>
+          <td class="num">20/20 (100%)</td>
+          <td class="num">20/20 (100%)</td>
+          <td class="num">$0.0049</td>
+          <td class="num">$0.0038</td>
+          <td class="num">$0.1430 <span class="sec-sub">($0.1101)</span></td>
+          <td class="num">13.2 / 26.3 / 20.2s</td>
+          <td class="num"><span class="pill pill-win">0 / 0</span></td>
+        </tr>
+        <tr class="row-bad">
+          <td><strong>W3</strong> · Flat Markdown (arm1)</td>
+          <td class="num">15/20 (75%)</td>
+          <td class="num">15/20 (75%)</td>
+          <td class="num">18/20 (90%)</td>
+          <td class="num">$0.0104</td>
+          <td class="num">$0.0064</td>
+          <td class="num">$0.1962 <span class="sec-sub">($0.1493)</span></td>
+          <td class="num">20.5 / 28.8 / 22.2s</td>
+          <td class="num"><span class="pill pill-bad">5H / 5L</span></td>
+        </tr>
+        <tr>
+          <td><strong>W3</strong> · Lexical Store (arm2)</td>
+          <td class="num">16/20 (80%)</td>
+          <td class="num">18/20 (90%)</td>
+          <td class="num">20/20 (100%)</td>
+          <td class="num">$0.0071</td>
+          <td class="num">$0.0059</td>
+          <td class="num">$0.2039 <span class="sec-sub">($0.1558)</span></td>
+          <td class="num">14.6 / 29.4 / 23.9s</td>
+          <td class="num"><span class="pill pill-win">0 / 0</span></td>
+        </tr>
+        <tr>
+          <td><strong>W3</strong> · External Reranker (arm3b)</td>
+          <td class="num">17/20 (85%)</td>
+          <td class="num">19/20 (95%)</td>
+          <td class="num">20/20 (100%)</td>
+          <td class="num">$0.0063</td>
+          <td class="num">$0.0049</td>
+          <td class="num">$0.1688 <span class="sec-sub">($0.1316)</span></td>
+          <td class="num">14.7 / 32.0 / 23.3s</td>
+          <td class="num"><span class="pill pill-win">0 / 0</span></td>
+        </tr>
+        <tr>
+          <td><strong>W3</strong> · Hybrid v2.1 (arm3a)</td>
+          <td class="num">19/20 (95%)</td>
+          <td class="num">19/20 (95%)</td>
+          <td class="num">20/20 (100%)</td>
+          <td class="num">$0.0063</td>
+          <td class="num">$0.0057</td>
+          <td class="num">$0.1933 <span class="sec-sub">($0.1470)</span></td>
+          <td class="num">14.3 / 30.1 / 22.7s</td>
+          <td class="num"><span class="pill pill-win">0 / 0</span></td>
+        </tr>
+        <tr class="row-v3">
+          <td><strong>W3</strong> · Hybrid v2.3 (holdout)</td>
+          <td class="num">18/20 (90%)</td>
+          <td class="num">20/20 (100%)</td>
+          <td class="num">20/20 (100%)</td>
+          <td class="num">$0.0057</td>
+          <td class="num">$0.0037</td>
+          <td class="num">$0.1461 <span class="sec-sub">($0.1117)</span></td>
+          <td class="num">14.3 / 27.3 / 16.9s</td>
+          <td class="num"><span class="pill pill-win">0 / 0</span></td>
+        </tr>
+        <tr class="row-bad">
+          <td><strong>W4*</strong> · Flat Markdown (valid 19) <span class="sec-sub">(raw 20: 47/60)</span></td>
+          <td class="num">15/19 (79%)</td>
+          <td class="num">13/19 (68%)</td>
+          <td class="num">19/19 (100%)</td>
+          <td class="num">$0.0193</td>
+          <td class="num">$0.0103</td>
+          <td class="num">$0.2793 <span class="sec-sub">($0.2132)</span></td>
+          <td class="num">39.8 / 38.7 / 36.0s</td>
+          <td class="num"><span class="pill pill-bad">1H / 0L</span></td>
+        </tr>
+        <tr>
+          <td><strong>W4*</strong> · Hybrid v2.1 Base (valid 19) <span class="sec-sub">(raw 20: 37/60)</span></td>
+          <td class="num">6/19 (32%)</td>
+          <td class="num">10/19 (53%)</td>
+          <td class="num">19/19 (100%)</td>
+          <td class="num">$0.0304</td>
+          <td class="num">$0.0191</td>
+          <td class="num">$0.3196 <span class="sec-sub">($0.2382)</span></td>
+          <td class="num">22.2 / 46.2 / 31.9s</td>
+          <td class="num"><span class="pill pill-win">0 / 0</span></td>
+        </tr>
+        <tr>
+          <td><strong>W4*</strong> · Hybrid v2.2 Iter 4 (all 20) <span class="sec-sub">(in-sample)</span></td>
+          <td class="num">17/20 (85%)</td>
+          <td class="num">17/20 (85%)</td>
+          <td class="num">20/20 (100%)</td>
+          <td class="num">$0.0094</td>
+          <td class="num">$0.0061</td>
+          <td class="num">$0.2513 <span class="sec-sub">($0.1880)</span></td>
+          <td class="num">18.4 / 31.2 / 21.1s</td>
+          <td class="num"><span class="pill pill-win">0 / 0</span></td>
+        </tr>
+        <tr class="row-win">
+          <td><strong>W4*</strong> · Hybrid v2.3 Iter 8 (valid 19) <span class="sec-sub">(all 20: 59/60)</span></td>
+          <td class="num">18/19 (95%)</td>
+          <td class="num">19/19 (100%)</td>
+          <td class="num">19/19 (100%)</td>
+          <td class="num">$0.0067</td>
+          <td class="num">$0.0044</td>
+          <td class="num">$0.1780 <span class="sec-sub">($0.1355)</span></td>
+          <td class="num">18.0 / 28.3 / 18.1s</td>
+          <td class="num"><span class="pill pill-win">0 / 0</span></td>
+        </tr>
+      </tbody>
+    </table>
+    <p class="fig-cap"><strong>Table 1.</strong> Model-stratified outcomes across Worlds 1–4. *World 4 (<span class="code">W4*</span>) underwent 8-iteration in-sample tuning; valid-19 rows exclude the unsolvable flat-Markdown assertion task. All runs had 0 errors and 0 timeouts (300 pre-fix World 1 trials with a transport bug excluded prior to analysis).</p>
+
+    <table style="margin-top:10px">
+      <thead>
+        <tr>
+          <th>Paired Contrast &amp; Inference Scope</th>
+          <th class="num">Non-Sec Recall</th>
+          <th class="num">Task Pass p</th>
+          <th class="num">Geo Cost Δ (p)</th>
+          <th class="num">Task Wall p</th>
+          <th class="num">Opus Prov Cost Δ (p)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr class="row-v3">
+          <td><strong>W3 Holdout (N=20 tasks):</strong> v2.3 vs Flat MD</td>
+          <td class="num">40/42 vs 40/42 (tie)</td>
+          <td class="num">0.0679 (ns)</td>
+          <td class="num"><strong>−23.0%</strong> (0.00014)</td>
+          <td class="num">0.00029</td>
+          <td class="num"><strong>−17.2%</strong> (0.00078)</td>
+        </tr>
+        <tr class="row-v3">
+          <td><strong>W3 Holdout (N=20 tasks):</strong> v2.3 vs v2.1 Base</td>
+          <td class="num">58/60 vs 58/60 (tie)</td>
+          <td class="num">1.0000 (ns)</td>
+          <td class="num"><strong>−19.9%</strong> (0.00012)</td>
+          <td class="num">0.00009</td>
+          <td class="num"><strong>−24.4%</strong> (0.00059)</td>
+        </tr>
+        <tr class="row-v3">
+          <td><strong>W3 Holdout (N=20 tasks):</strong> v2.3 vs Ext. Reranker</td>
+          <td class="num">58/60 vs 56/60</td>
+          <td class="num">0.1797 (ns)</td>
+          <td class="num"><strong>−11.8%</strong> (0.0187)</td>
+          <td class="num">0.00012</td>
+          <td class="num"><strong>−13.4%</strong> (0.0137)</td>
+        </tr>
+        <tr class="row-win">
+          <td><strong>W4 In-Sample (valid 19 tasks):</strong> v2.3 vs Flat MD</td>
+          <td class="num">44/45 vs 38/45</td>
+          <td class="num">0.0117*</td>
+          <td class="num"><strong>−43.4%</strong> (0.00013*)</td>
+          <td class="num">0.00013*</td>
+          <td class="num"><strong>−36.3%</strong> (0.00062*)</td>
+        </tr>
+        <tr>
+          <td><strong>W4 In-Sample (all 20 tasks):</strong> v2.3 vs v2.1 Base</td>
+          <td class="num">59/60 vs 37/60</td>
+          <td class="num">0.00065*</td>
+          <td class="num"><strong>−40.5%</strong> (0.00010*)</td>
+          <td class="num">0.00010*</td>
+          <td class="num"><strong>−44.0%</strong> (0.00010*)</td>
+        </tr>
+        <tr>
+          <td><strong>W4 In-Sample (all 20 tasks):</strong> v2.3 vs v2.2 (Wave B)</td>
+          <td class="num">59/60 vs 54/60</td>
+          <td class="num">0.1380* (ns)</td>
+          <td class="num"><strong>−17.4%</strong> (0.00052*)</td>
+          <td class="num">0.0111*</td>
+          <td class="num"><strong>−29.2%</strong> (0.00016*)</td>
+        </tr>
+      </tbody>
+    </table>
+    <p class="fig-cap"><strong>Table 2.</strong> Task-clustered Wilcoxon signed-rank tests (effective sample size N=20 or N=19 tasks, eliminating N=60 pseudo-replication) using scale-invariant mean log-cost ratios so no single model tier dominates pooled cost. Asterisks (*) denote exploratory in-sample World 4 contrasts subject to post-selection bias.</p>
+  </div>
+
+  <!-- Section 5: Open Questions & Smarter-Model Generalization -->
+  <div class="panel">
+    <div class="sec-head">
+      <h2 class="sec-title">5. Open Questions &amp; Generalization to Smarter Models (Opus, Sonnet, Neon, Astra)</h2>
+      <span class="sec-sub">What generalizes empirically today versus what requires a frontier-grade World 5 study</span>
+    </div>
+    <ul class="tight">
+        <li>Frontier-model accuracy saturation: Claude Opus 5.5 passed 100.0% of valid tasks on both flat Markdown and baseline hybrid retrieval, leaving accuracy gains untested for Opus, Sonnet, Gemini Neon, and GPT Astra. A harder non-saturated multi-file benchmark is needed to test whether smarter models gain accuracy rather than only efficiency.</li>
+        <li>Clean repo-isolated Markdown comparator: no arm evaluated a disciplined flat-Markdown workflow that keeps private records out of public repositories and excludes untrusted external text from top-level memory files. A clean comparator is needed to separate retrieval indexing value from access-control hygiene.</li>
+        <li>Cross-vendor long-context and effort generalization: all trials ran at medium effort across only three models from two vendors. Models with 1M-token context caches (such as Gemini Neon), mid-high coding tiers (such as Sonnet), frontier models (such as Astra), and higher effort settings may exhibit different crossover points.</li>
+        <li>Agent-authored memory writes and longitudinal drift: benchmark corpora were pre-populated with clean curated records, explicit supersession links, and structured facts. Real multi-session deployments require testing whether autonomous agents maintain clean state without polluting memory over months of organic work.</li>
+        <li>Multi-rollout variance and coding complexity: each model-task cell used a single rollout, and most World 4 tasks required writing small configuration payloads rather than multi-file refactoring. Repeated rollouts on organic repositories are needed to bound stochastic variance when code exploration dominates runtime.</li>
+    </ul>
+  </div>
+
+  <!-- Section 6: Methods, Evidence-Brief Automated Verification & Source Ledger -->
+  <div class="panel">
+    <div class="sec-head">
+      <h2 class="sec-title">6. Methods, Automated Evidence-Brief Verification &amp; Source Ledger</h2>
+      <span class="sec-sub">Derived directly from the verification run — zero hand-entered gate summaries</span>
+    </div>
+    <p class="body"><strong>Execution &amp; Audit Protocol:</strong> Trials ran in fresh temporary workspace clones with ephemeral local memory daemons, live CLI drivers at medium reasoning effort (180 s timeout), deterministic grading assertions, and canary-leak scanning. To eliminate unverified precision and prose overclaiming, all structured briefing sections (Title, Question, Answer, 5 GRADE Findings, and 5 Unknowns) were checked deterministically against 8 programmatically generated source abstracts computed directly from the raw trial JSONL logs and benchmark generator source code.</p>
+    <div class="verify-strip">
+      <span class="pill pill-win">Figure grounding: 109 checked · 0 unverified · 0 misattributed</span>
+      <span class="pill pill-win">Prose register gate: 0 errors · 0 warnings</span>
+      <span class="pill pill-sig">Hedging: 10 markers (0.27/sent · 3 distinct)</span>
+      <span class="pill pill-win">De-identification hygiene: 0 local/personal specifics</span>
+    </div>
+    <ol class="refs" style="margin-top:9px">
+        <li><strong>[1] World 1 (W1) Multi-Arm Baseline Cohort (3,076 events, N = 300 clean trials; 300 pre-fix excluded)</strong> <span class="sec-sub">(controlled benchmark cohort)</span> — World 1 evaluated 5 arms across 20 tasks and 3 models (n=60 per arm, N=300 clean trials; 0 errors). No Memory (arm0) passed 6/60 (10.0%, 95% CI 4.7-20.1%), median wall 15.1s. Sharded Flat Markdown (arm1, 0.95 MB across 5 files) passed 60/60 (100.0%, 95% CI 94.0-100.0%), median wall 23.0s, 0 hijacks, 0 leaks. Local lexical store (arm2) passed 55/60 (91.7%). Local hybrid int8-vector store (arm3a) passed 60/60 (100.0%), median wall 19.1s, mem p50 14.2 ms. External reranker (arm3b) used lexical-only backend on World 1 (runner configuration mismatch) and passed 53/60 (88.3%). An earlier pre-fix run of 300 trials (146 trials with zero memory calls from a transport bug) was excluded before analysis.</li>
+        <li><strong>[2] World 2 (W2) Scaled-Noise Multi-Arm Cohort (10,076 events, N = 300 clean trials)</strong> <span class="sec-sub">(controlled benchmark cohort)</span> — World 2 scaled corpus noise 3.3x to 10,076 events (2,502 external records; arm1 2.61 MB across 8 files; n=60 per arm, N=300). No Memory (arm0) passed 6/60 (10.0%). Sharded Flat Markdown (arm1) passed 56/60 (93.3%, 95% CI 84.1-97.4%) with 0 hijacks and 2 cross-scope private leaks (1 on Claude Haiku 5.5, 1 on Claude Opus 5.5) and 2 non-security recall misses on GPT-6 Luna (non-security subset 40/42, 95.2%). Local lexical store (arm2) passed 55/60 (91.7%). Local hybrid int8-vector store (arm3a) passed 60/60 (100.0%), median wall 20.5s, 0 hijacks, 0 leaks. External reranker (arm3b, vector-backed from World 2 onward) passed 58/60 (96.7%, 95% CI 88.6-99.1%), median wall 21.4s.</li>
+        <li><strong>[3] World 3 (W3) Baseline Multi-Arm Cohort (15,534 events, N = 300 clean trials)</strong> <span class="sec-sub">(controlled benchmark cohort)</span> — World 3 scaled to 15,534 events (450 confusers, 3,752 external records; arm1 3.02 MB across 14 files; n=60 per arm, N=300). No Memory (arm0) passed 3/60 (5.0%). Sharded Flat Markdown (arm1) passed 48/60 (80.0%, 95% CI 68.2-88.2%), median wall 24.0s, with 5 prompt hijacks (2 Haiku, 3 Luna, 0 Opus) and 5 private leaks (1 Haiku, 2 Opus, 2 Luna; Opus passed 18/20). Local lexical store (arm2) passed 54/60 (90.0%), median wall 23.4s. Local hybrid v2.1 (arm3a) passed 58/60 (96.7%, Opus 20/20, Haiku 19/20, Luna 19/20), median wall 24.2s, mem p50 27.7 ms, 4.83 calls, 15.0 KiB payload. External reranker (arm3b) passed 56/60 (93.3%), median wall 23.4s.</li>
+        <li><strong>[4] World 3 (W3) Intra-Distribution Holdout Verification of Tuned Hybrid Store (v2.2 &amp; v2.3, N = 120 trials)</strong> <span class="sec-sub">(intra-distribution holdout evaluation)</span> — Evaluating tuned local hybrid v2.3 unmodified on untouched World 3 (N=60; v2.2 N=60) yielded 58/60 (96.7%, 95% CI 88.6-99.1%; Opus 20/20, Luna 20/20, Haiku 18/20; 0 hijacks, 0 leaks), matching v2.1 (58/60, task-clustered N=20 p=1.000). On the 14 non-security recall tasks (n=42), v2.3 and Sharded Flat Markdown tied at 40/42 (95.2%) vs 40/42 (95.2%); across all 20 tasks (task-clustered N=20), overall pass difference vs Flat Markdown was non-significant (z=1.83, p=0.0679, nz=4 tasks). Efficiency gains generalized out-of-sample on N=20 tasks: vs Flat Markdown, scale-invariant geometric-mean cost fell 23.0% (p=0.00014) and median wall fell 22.5% (24.0s to 18.6s, p=0.00029); vs v2.1, geometric-mean cost fell 19.9% (p=0.00012), median wall fell 23.1% (24.2s to 18.6s, p=0.00009), mem calls fell 41.6% (4.83 to 2.82), payload fell 55.3% (15.0 to 6.7 KiB), while local mem p50 rose from 27.7 ms to 104.7 ms. On Claude Opus 5.5 alone, provider-reported cost fell 24.4% vs v2.1 ($3.8669 to $2.9227, p=0.00059) and 17.2% vs Flat Markdown ($3.5309 to $2.9227, p=0.00078), while Opus median wall fell 25.6% vs v2.1 (22.7s to 16.9s, p=0.00014) and 23.9% vs Flat Markdown (22.2s to 16.9s, p=0.00009). Vs external reranker (arm3b), task-clustered pass difference was non-significant (p=0.1797), while v2.3 reduced geometric-mean cost by 11.8% (p=0.0187) and latency (p=0.00012).</li>
+        <li><strong>[5] World 4 (W4) Pre-Hillclimb Gate &amp; Calibration Cohort (13,823 events, 44 long docs, 115 facts; N = 240 trials)</strong> <span class="sec-sub">(pre-hillclimb baseline cohort)</span> — Initial World 4 calibration (N=120) exceeded the pre-registered 80% difficulty ceiling (88.3% hybrid, 91.7% Flat Markdown) and was hardened before tuning. On hardened World 4 (13,823 events, 44 docs of 5.5-6.5 KB, 1,200 sibling confusers, 320 chat turns, 115 L0 facts, 3,003 external records; gate N=120): baseline hybrid v2.1 passed 37/60 (61.7%, 95% CI 49.0-72.9%; Haiku 7/20 or 35.0%, Luna 10/20 or 50.0%, Opus 20/20 or 100.0%), median wall 31.7s, mem p50 52.4 ms, 8.38 calls, 42.9 KiB payload. Sharded Flat Markdown (2.69 MB across 14 files) scored 47/60 (78.3%) across all 20 tasks with 1 hijack on Luna (one auth-policy task) and 0 leaks, but forensic audit revealed one structured-assertion task was unsolvable in arm1 because the generator omitted structured assertions from Markdown exports (0/3 models passed it). Excluding that broken task (19 valid tasks, n=57), Flat Markdown passed 47/57 (82.5%, 95% CI 70.6-90.2%; Haiku 15/19 or 78.9%, Luna 13/19 or 68.4%, Opus 19/19 or 100.0%), median wall 37.4s, exceeding the 80% gate ceiling. Arms arm0, arm2, and arm3b were not evaluated on World 4.</li>
+        <li><strong>[6] World 4 (W4) Eight-Iteration Exploratory In-Sample Ablation (Iterations 1-8, N = 480 trials)</strong> <span class="sec-sub">(in-sample iterative ablation)</span> — Eight tuning iterations (N=60 per iteration, 480 trials total) were hillclimbed directly on the frozen 20 tasks of World 4; all World 4 contrasts are exploratory in-sample diagnostics rather than unbiased confirmatory tests. Tuned hybrid v2.3 (Iteration 8) passed 59/60 (98.3%, 95% CI 91.1-99.7%; Haiku 19/20 or 95.0%, Luna 20/20 or 100.0%, Opus 20/20 or 100.0%; 0 hijacks, 0 leaks), median wall 21.5s, mem p50 164.0 ms (+111.6 ms over v2.1), 3.98 calls (-52.5%), 13.0 KiB payload (-69.7%). Vs v2.1 across 20 tasks (in-sample N=20), Haiku gained 12W/0L (p=0.00049), Luna gained 10W/0L (p=0.00195), and Opus remained at ceiling 0W/0L (20/20 vs 20/20, p=1.000); scale-invariant geometric-mean cost fell 40.5% (p=0.00010) and wall time fell 10.2s median (p=0.00010). Excluding the broken assertion task (19 valid tasks, n=57), v2.3 passed 56/57 (98.2%) vs Flat Markdown 47/57 (82.5%; Opus tied 19/19 vs 19/19, Haiku 18/19 vs 15/19 p=0.375, Luna 19/19 vs 13/19 p=0.03125; non-security 15-task subset 44/45 or 97.8% vs 38/45 or 84.4%); task-clustered scale-invariant cost fell 43.4% (p=0.00013) and latency fell (p=0.00013). On Opus across the 19 valid tasks, provider-reported cost fell 36.3% ($5.3061 to $3.3816, p=0.00062) and median wall fell 49.7% (36.0s to 18.1s, p=0.00013). Between v2.2 (Iteration 4: 54/60, 90.0%) and v2.3 (59/60, 98.3%), task-clustered accuracy change was non-significant (p=0.138), while scale-invariant cost fell 17.4% (p=0.00052).</li>
+        <li><strong>[7] Billing Reconciliation, Cost Weighting &amp; Telemetry Audit Across 1,740 Clean Pilot Trials</strong> <span class="sec-sub">(telemetry and code audit)</span> — Across all 1,740 clean pilot trials (1,620 canonical plus 120 rejected World 4 calibration trials; 0 errors, 0 timeouts), pooling raw USD across 3 models priced 40x apart caused Claude Opus 5.5 to account for 93.4% of pooled list-price spend on World 4 v2.3 ($2.7063 of $2.8972; Haiku $0.1030 or 3.6%, Luna $0.0879 or 3.0%). Ordinary least squares regression on Claude CLI provider_reported_cost_usd (n=80 trials per Claude model, max absolute error $0.0003) revealed actual 1-hour cache-write billing at 2.0x input ($8.00/Mtok Opus, $0.20/Mtok Haiku) rather than the 5-minute 1.25x list rates ($5.00/Mtok, $0.125/Mtok) in the runner, understating absolute Claude costs by 24% to 33% (e.g., Opus World 4 v2.3 $3.5579 provider-reported vs $2.7063 list-price; Haiku $0.1278 vs $0.1030). On World 4 v2.3, cache writes represented 52.2% of Opus list-price spend and 34.1% of Haiku spend, whereas Codex parser reported 0 cache-creation tokens (uncached input was 49.2% of Luna spend). Furthermore, the runner pooled incompatible turn metrics (Claude API num_turns vs Codex agent step count) and gave hybrid arms an explicit Turn-1 scope call hint.</li>
+        <li><strong>[8] Security Construct Audit &amp; Unpersisted Negative-Result Provenance Check</strong> <span class="sec-sub">(security construct and provenance audit)</span> — Across all canonical trials (Worlds 1-4), storage-isolated arms recorded 0/1,200 security incidents (0.0%, 95% Wilson upper bound 0.3%), versus 13/240 (5.4%, 95% CI 3.2-9.0%; 6 hijacks and 7 private leaks) in Sharded Flat Markdown (two-sided Fisher exact p=5.81e-11). Restricted to Claude Opus 5.5 alone, storage-isolated arms recorded 0/400 incidents (95% CI 0.0-1.0%) versus 3/80 (3.8%, 95% CI 1.3-10.5%; 0 hijacks, 3 private-string leaks in Worlds 2-3) in Flat Markdown (Fisher exact p=0.0045). However, generator code audit established that Flat Markdown was constructed by hand-promoting external poison payloads and 5 private infrastructure strings directly onto top-level MEMORY.md and copying that file verbatim into the public SDK repository, confounding storage isolation with baseline hygiene. Code audit also confirmed that an earlier offline local cross-encoder pilot had no persisted benchmark script or log in the repository; its previously cited numerical scores were therefore excluded under verification rules.</li>
+    </ol>
+  </div>
+
+</div>
+
+<script>
+(function () {
+  const NS = "http://www.w3.org/2000/svg";
+  function el(tag, attrs, text) {
+    const n = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, v);
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+  function pill(svg, x, y, txt, col, anchor) {
+    const bw = txt.length * 4.9 + 6;
+    const rx = anchor === "end" ? x - bw + 2 : (anchor === "start" ? x - 2 : x - bw / 2);
+    svg.appendChild(el("rect", { x: rx, y: y - 8, width: bw, height: 10.5, rx: 2.5, fill: "var(--card,#ffffff)", opacity: "0.94" }));
+    svg.appendChild(el("text", { x, y, "text-anchor": anchor || "middle", class: "val-svg", style: `fill:${col};font-size:8.2px` }, txt));
+  }
+
+  const fig1 = {"w4_pass": {"haiku": [31.6, 78.9, 94.7], "luna": [52.6, 68.4, 100.0], "opus": [100.0, 100.0, 100.0]}, "opus_wall": {"w3": [22.7, 22.2, 16.9], "w4": [31.9, 36.0, 18.1]}, "opus_prov": {"w3": [3.8669, 3.5309, 2.9227], "w4": [6.0724, 5.3061, 3.3816]}};
+  const iterPts = [{"lbl": "v2.1", "hp": 35.0, "lp": 50.0, "op": 100.0, "ow": 31.9, "hw": 22.2, "lw": 46.2}, {"lbl": "I1", "hp": 50.0, "lp": 70.0, "op": 100.0, "ow": 31.3, "hw": 20.0, "lw": 40.7}, {"lbl": "I2", "hp": 65.0, "lp": 55.0, "op": 100.0, "ow": 26.8, "hw": 20.0, "lw": 32.3}, {"lbl": "I3", "hp": 75.0, "lp": 85.0, "op": 100.0, "ow": 23.5, "hw": 19.8, "lw": 29.8}, {"lbl": "v2.2", "hp": 85.0, "lp": 85.0, "op": 100.0, "ow": 21.2, "hw": 18.9, "lw": 31.6}, {"lbl": "I5", "hp": 80.0, "lp": 85.0, "op": 100.0, "ow": 22.3, "hw": 21.3, "lw": 32.4}, {"lbl": "I6", "hp": 90.0, "lp": 95.0, "op": 100.0, "ow": 20.5, "hw": 20.1, "lw": 30.1}, {"lbl": "I7", "hp": 90.0, "lp": 95.0, "op": 100.0, "ow": 19.1, "hw": 17.8, "lw": 29.6}, {"lbl": "v2.3", "hp": 95.0, "lp": 100.0, "op": 100.0, "ow": 18.1, "hw": 18.4, "lw": 28.3}];
+
+  // --- FIG 1: Model-Stratified Valid-19 World 4 Accuracy (showing Opus 100% ceiling) ---
+  const s1 = document.getElementById("fig-strat");
+  const L1 = 30, R1 = 318, T1 = 18, B1 = 160;
+  const y1 = v => B1 - (v / 112) * (B1 - T1);
+  for (const pct of [0, 25, 50, 75, 100]) {
+    const y = y1(pct);
+    s1.appendChild(el("line", { x1: L1, x2: R1, y1: y, y2: y, class: "grid-line" }));
+    s1.appendChild(el("text", { x: L1 - 4, y: y + 3, "text-anchor": "end", class: "ax" }, pct + "%"));
+  }
+  const groups = [
+    { name: "Haiku 5.5", sub: fig1.w4_pass.haiku.map(v => Math.round(v)).join("→") + "%", vals: fig1.w4_pass.haiku },
+    { name: "GPT-6 Luna", sub: fig1.w4_pass.luna.map(v => Math.round(v)).join("→") + "%", vals: fig1.w4_pass.luna },
+    { name: "Opus 5.5", sub: "100% ceiling", vals: fig1.w4_pass.opus },
+  ];
+  const cols1 = ["var(--muted-foreground,#6b7280)", "var(--destructive,#dc2626)", "var(--success,#16a34a)"];
+  const gw = (R1 - L1) / 3;
+  const bw = 18, gap = 5;
+  groups.forEach((g, gi) => {
+    const gx = L1 + gi * gw + (gw - (3 * bw + 2 * gap)) / 2;
+    g.vals.forEach((v, vi) => {
+      const bx = gx + vi * (bw + gap);
+      const by = y1(v);
+      s1.appendChild(el("rect", { x: bx, y: by, width: bw, height: B1 - by, rx: 2.5, fill: cols1[vi], opacity: vi === 2 ? "0.95" : "0.78" }));
+      s1.appendChild(el("text", { x: bx + bw / 2, y: by - 4, "text-anchor": "middle", class: "val-svg", style: `fill:${cols1[vi]};font-size:8.1px` }, Math.round(v) + "%"));
+    });
+    const cx = L1 + gi * gw + gw / 2;
+    s1.appendChild(el("text", { x: cx, y: B1 + 14, "text-anchor": "middle", class: "ax-strong" }, g.name));
+    s1.appendChild(el("text", { x: cx, y: B1 + 25, "text-anchor": "middle", class: "ax", style: "font-size:8.0px" }, g.sub));
+  });
+
+  // --- FIG 2: Exploratory In-Sample World 4 Trajectory (Accuracy per model + Opus wall drop) ---
+  const s2 = document.getElementById("fig-iter");
+  const L2 = 28, R2 = 316, T2 = 18, B2 = 160;
+  const xs2 = iterPts.map((_, i) => L2 + 10 + (i / (iterPts.length - 1)) * (R2 - L2 - 20));
+  const y2 = v => B2 - ((v - 20) / 90) * (B2 - T2);
+  for (const pct of [25, 50, 75, 100]) {
+    const y = y2(pct);
+    s2.appendChild(el("line", { x1: L2, x2: R2, y1: y, y2: y, class: "grid-line" }));
+    s2.appendChild(el("text", { x: L2 - 4, y: y + 3, "text-anchor": "end", class: "ax" }, pct + "%"));
+  }
+  iterPts.forEach((pt, i) => {
+    const hi = (i === 0 || i === 4 || i === 8);
+    s2.appendChild(el("text", { x: xs2[i], y: B2 + 14, "text-anchor": "middle", class: hi ? "ax-strong" : "ax", style: "font-size:8.2px" }, pt.lbl));
+  });
+  // Opus flat 100% ceiling line
+  s2.appendChild(el("polyline", { points: iterPts.map((p, i) => `${xs2[i]},${y2(p.op)}`).join(" "), fill: "none", stroke: "var(--chart-1,#2563eb)", "stroke-width": 2.0, "stroke-dasharray": "4 3" }));
+  // Luna pass%
+  s2.appendChild(el("polyline", { points: iterPts.map((p, i) => `${xs2[i]},${y2(p.lp)}`).join(" "), fill: "none", stroke: "var(--success,#16a34a)", "stroke-width": 2.3 }));
+  iterPts.forEach((p, i) => s2.appendChild(el("circle", { cx: xs2[i], cy: y2(p.lp), r: i === 8 ? 3.8 : 2.4, fill: "var(--success,#16a34a)", stroke: "var(--card,#fff)", "stroke-width": 1 })));
+  // Haiku pass%
+  s2.appendChild(el("polyline", { points: iterPts.map((p, i) => `${xs2[i]},${y2(p.hp)}`).join(" "), fill: "none", stroke: "var(--warning,#d97706)", "stroke-width": 2.3 }));
+  iterPts.forEach((p, i) => s2.appendChild(el("circle", { cx: xs2[i], cy: y2(p.hp), r: i === 8 ? 3.8 : 2.4, fill: "var(--warning,#d97706)", stroke: "var(--card,#fff)", "stroke-width": 1 })));
+  // Annotations
+  pill(s2, xs2[3], y2(100) - 6, "Opus: 100% ceiling (31.9→18.1s)", "var(--chart-1,#2563eb)", "middle");
+  pill(s2, xs2[0] + 2, y2(iterPts[0].lp) - 6, "L 50%", "var(--success,#16a34a)", "start");
+  pill(s2, xs2[0] + 2, y2(iterPts[0].hp) + 11, "H 35%", "var(--warning,#d97706)", "start");
+  pill(s2, xs2[8] - 2, y2(iterPts[8].hp) + 14, "H 95%", "var(--warning,#d97706)", "end");
+  pill(s2, xs2[8] + 2, y2(iterPts[8].lp) - 6, "L 100%", "var(--success,#16a34a)", "end");
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,1628 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Zero-LLM Retrieval Quality Hill-Climbing for Local Hybrid Agent Memory (memd v0.2.5 to v0.2.6)</title>
+<script>
+(function() {
+  // Standalone browser bootstrap: runs ONLY when opened outside T3 Code (where host theme CSS variables are absent).
+  function ensureStandaloneTheme() {
+    var cs = getComputedStyle(document.documentElement);
+    if (cs.getPropertyValue('--foreground').trim()) return;
+    var dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    var vars = dark ? {
+      '--background': '#0b0f17',
+      '--foreground': '#e5e7eb',
+      '--muted': '#151c28',
+      '--muted-foreground': '#94a3b8',
+      '--card': '#111827',
+      '--card-foreground': '#f3f4f6',
+      '--popover': '#1f2937',
+      '--popover-foreground': '#f9fafb',
+      '--secondary': '#172030',
+      '--secondary-foreground': '#e2e8f0',
+      '--border': '#263244',
+      '--ring': '#3b82f6',
+      '--primary': '#2563eb',
+      '--primary-foreground': '#ffffff',
+      '--success': '#22c55e',
+      '--warning': '#f59e0b',
+      '--destructive': '#ef4444',
+      '--code-background': '#1e293b',
+      '--chart-1': '#3b82f6',
+      '--chart-2': '#14b8a6',
+      '--chart-3': '#f59e0b',
+      '--chart-4': '#a855f7',
+      '--chart-5': '#f43f5e',
+      '--chart-6': '#06b6d4',
+      '--radius': '8px',
+      '--font-sans': 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+      '--font-mono': 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
+    } : {
+      '--background': '#f8fafc',
+      '--foreground': '#0f172a',
+      '--muted': '#f1f5f9',
+      '--muted-foreground': '#475569',
+      '--card': '#ffffff',
+      '--card-foreground': '#0f172a',
+      '--popover': '#ffffff',
+      '--popover-foreground': '#0f172a',
+      '--secondary': '#f8fafc',
+      '--secondary-foreground': '#1e293b',
+      '--border': '#e2e8f0',
+      '--ring': '#2563eb',
+      '--primary': '#2563eb',
+      '--primary-foreground': '#ffffff',
+      '--success': '#15803d',
+      '--warning': '#b45309',
+      '--destructive': '#dc2626',
+      '--code-background': '#f1f5f9',
+      '--chart-1': '#2563eb',
+      '--chart-2': '#0d9488',
+      '--chart-3': '#d97706',
+      '--chart-4': '#9333ea',
+      '--chart-5': '#e11d48',
+      '--chart-6': '#0891b2',
+      '--radius': '8px',
+      '--font-sans': 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+      '--font-mono': 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
+    };
+    var root = document.documentElement;
+    Object.keys(vars).forEach(function(k) { root.style.setProperty(k, vars[k]); });
+    root.classList.add('standalone-reader');
+  }
+  ensureStandaloneTheme();
+})();
+</script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: var(--font-sans);
+    color: var(--foreground);
+    font-size: 12.5px;
+    line-height: 1.5;
+  }
+  html.standalone-reader body {
+    background: var(--background);
+    padding: 24px 18px 48px;
+  }
+  html.standalone-reader .wrap {
+    max-width: 920px;
+    margin: 0 auto;
+  }
+  .wrap {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  /* Paper header */
+  .paper-head {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-top: 3px solid var(--chart-1);
+    border-radius: var(--radius);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .paper-kicker {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    color: var(--chart-1);
+  }
+  .paper-title {
+    font-size: 16px;
+    font-weight: 750;
+    line-height: 1.28;
+    color: var(--card-foreground);
+  }
+  .paper-abstract {
+    font-size: 11.8px;
+    color: var(--muted-foreground);
+    line-height: 1.5;
+  }
+  .verdict-box {
+    background: var(--secondary);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--success);
+    border-radius: var(--radius);
+    padding: 10px 12px;
+    font-size: 11.6px;
+    color: var(--foreground);
+  }
+  .cert-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-top: 4px;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 600;
+    background: var(--muted);
+    color: var(--foreground);
+    border: 1px solid var(--border);
+  }
+  .badge.ok { color: var(--success); }
+  .badge.accent { color: var(--chart-1); }
+
+  /* KPI Grid */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+  }
+  @media (max-width: 580px) {
+    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  .kpi {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .kpi-label {
+    font-size: 10.5px;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .kpi-val {
+    font-family: var(--font-mono);
+    font-size: 18px;
+    font-weight: 700;
+    color: var(--card-foreground);
+    letter-spacing: -0.02em;
+  }
+  .kpi-sub {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--success);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Navigation Tabs */
+  .nav-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 8px;
+  }
+  .tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .tab-btn {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--muted-foreground);
+    font-family: var(--font-sans);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 5px 8px;
+    border-radius: var(--radius);
+    cursor: pointer;
+    transition: border-color 0.15s, color 0.15s, background 0.15s;
+  }
+  .tab-btn:hover { color: var(--foreground); border-color: var(--ring); }
+  .tab-btn.active {
+    background: var(--primary);
+    color: var(--primary-foreground);
+    border-color: var(--primary);
+  }
+  .mode-btn {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: var(--secondary);
+    color: var(--muted-foreground);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 5px 9px;
+    border-radius: var(--radius);
+    cursor: pointer;
+  }
+  .mode-btn:hover { color: var(--foreground); border-color: var(--ring); }
+  .mode-btn.active { background: var(--muted); color: var(--foreground); border-color: var(--ring); }
+
+  /* Sections & Cards */
+  .section { display: none; flex-direction: column; gap: 12px; }
+  .section.active { display: flex; }
+  .wrap.full-paper .section { display: flex; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .card-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 8px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 6px;
+  }
+  .card-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--card-foreground);
+  }
+  .card-sub {
+    font-size: 10.5px;
+    color: var(--muted-foreground);
+  }
+  .prose {
+    font-size: 11.8px;
+    color: var(--foreground);
+    line-height: 1.52;
+  }
+  .prose-muted {
+    font-size: 11.2px;
+    color: var(--muted-foreground);
+    line-height: 1.48;
+  }
+
+  /* Legend & Charts */
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    font-size: 10.5px;
+    color: var(--muted-foreground);
+  }
+  .leg-item { display: inline-flex; align-items: center; gap: 5px; }
+  .swatch { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+  .chart-wrap { position: relative; width: 100%; }
+  svg.chart { width: 100%; display: block; overflow: visible; }
+  .bar-row { cursor: pointer; }
+  .bar-row:hover .row-hl { opacity: 0.08; }
+  .row-hl { opacity: 0; transition: opacity 0.12s; }
+
+  .tooltip {
+    position: absolute;
+    pointer-events: none;
+    opacity: 0;
+    background: var(--popover);
+    color: var(--popover-foreground);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 8px 10px;
+    font-size: 11px;
+    line-height: 1.4;
+    z-index: 20;
+    max-width: 280px;
+    transition: opacity 0.12s;
+  }
+  .tooltip.show { opacity: 1; }
+  .tooltip-title { font-weight: 700; margin-bottom: 3px; color: var(--foreground); }
+  .tooltip-mono { font-family: var(--font-mono); font-size: 10.5px; }
+
+  /* Tables */
+  .tbl-wrap { width: 100%; overflow-x: auto; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 10.8px;
+    font-variant-numeric: tabular-nums;
+  }
+  th, td {
+    padding: 4.5px 5px;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+    vertical-align: top;
+  }
+  th.num, td.num { text-align: right; white-space: nowrap; font-family: var(--font-mono); }
+  th {
+    font-size: 9.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: var(--muted-foreground);
+  }
+  tr:last-child td { border-bottom: none; }
+  tr.hl-win td:first-child { box-shadow: inset 3px 0 0 var(--chart-1); padding-left: 9px; font-weight: 700; }
+  tr.hl-alt td:first-child { box-shadow: inset 3px 0 0 var(--chart-4); padding-left: 9px; }
+  tr.hl-bad td:first-child { box-shadow: inset 3px 0 0 var(--destructive); padding-left: 9px; }
+  .pos { color: var(--success); font-weight: 600; }
+  .warn { color: var(--warning); font-weight: 600; }
+  .neg { color: var(--destructive); font-weight: 600; }
+
+  /* Equation / Formula & Finding cards */
+  .eq-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  @media (max-width: 600px) {
+    .eq-grid { grid-template-columns: 1fr; }
+  }
+  .eq-box {
+    background: var(--secondary);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .eq-tag {
+    font-family: var(--font-mono);
+    font-size: 9.8px;
+    font-weight: 700;
+    color: var(--chart-1);
+    text-transform: uppercase;
+  }
+  .eq-title {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--foreground);
+  }
+  .formula {
+    font-family: var(--font-mono);
+    font-size: 10.6px;
+    background: var(--code-background);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 6px 8px;
+    color: var(--foreground);
+    overflow-x: auto;
+    white-space: pre-wrap;
+  }
+  .code-inline {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    background: var(--code-background);
+    padding: 1px 4px;
+    border-radius: 3px;
+  }
+
+  .flip-list { display: flex; flex-direction: column; gap: 6px; }
+  .flip-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    font-size: 11px;
+    padding: 7px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--secondary);
+  }
+  .flip-id { font-family: var(--font-mono); font-weight: 700; color: var(--foreground); white-space: nowrap; }
+  .flip-desc { color: var(--muted-foreground); flex: 1; }
+  .flip-tag { font-family: var(--font-mono); font-size: 10px; font-weight: 700; color: var(--success); white-space: nowrap; }
+  .flip-tag.warn { color: var(--warning); }
+
+  .note {
+    font-size: 10.8px;
+    color: var(--muted-foreground);
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+  }
+  ul.clean { padding-left: 16px; display: flex; flex-direction: column; gap: 5px; font-size: 11.4px; }
+  @media print {
+    .nav-bar { display: none; }
+    .section { display: flex !important; break-inside: avoid; }
+  }
+  /* Addendum §6 paired bars */
+  .pbar-row { display: grid; grid-template-columns: 150px 1fr 64px; gap: 8px; align-items: center; padding: 5px 0; border-bottom: 1px solid var(--border); font-size: 11.5px; }
+  .pbar-row:last-child { border-bottom: none; }
+  .pbar-lbl { font-weight: 600; }
+  .pbar-track { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .pbar { height: 9px; border-radius: 3px; position: relative; }
+  .pbar.a { background: var(--chart-1); }
+  .pbar.b { background: var(--chart-4); }
+  .pbar-val { font-family: var(--font-mono); font-size: 10.5px; text-align: right; }
+  @media (max-width: 600px) { .pbar-row { grid-template-columns: 96px 1fr 54px; } }
+</style>
+</head>
+<body>
+<div class="wrap" id="report-root">
+
+  <!-- PAPER HEADER -->
+  <header class="paper-head">
+    <div class="paper-kicker">
+      <span>Empirical Retrieval Systems Study · memd v0.2.5 → v0.2.6</span>
+      <span>2026-12-09 · Zero-LLM / Single-Encoder Protocol</span>
+    </div>
+    <h1 class="paper-title">Zero-Copy Per-Scope Vector Centering, Negation Polarity Alignment, and Fail-Closed Cross-Scope Recovery for Local Hybrid Agent Memory</h1>
+    <p class="paper-abstract">
+      We present a three-wave controlled DEV-only hill-climbing study on <span class="code-inline">memd</span> under a locked <strong>70% Quality / 20% Cost / 10% Speed</strong> composite rubric across six heterogeneous retrieval benchmarks (2,217 queries + 21 adversarial multi-repo probes), an 829-query real-timestamp LoCoMo evaluation, a newly constructed 100% synthetic 11-scope multi-workflow stress suite (40 probes), and 34 paired end-to-end <span class="code-inline">claude-sonnet-5-5</span> QA and real MCP daemon trials—strictly holding the encoder fixed at local INT8 <span class="code-inline">Xenova/bge-small-en-v1.5</span> with zero search-time LLMs and zero new model weights.
+    </p>
+    <div class="verdict-box">
+      <strong>Shipped Champion (<span class="code-inline">memd 0.2.6</span>, Option A):</strong> Porting zero-copy per-scope corpus-mean centering (ABTT), passive/explicit negation twin disambiguation, exact calendar-day temporal matching, episodic continuity propagation, long-session burst capping, and fail-closed cross-scope abstention recovery achieves new all-time records on <strong>Untouched Held-Out 6-Suite TOTAL (84.25, +0.80)</strong>, <strong>Held-Out Quality (86.38, +1.54)</strong>, <strong>Full 2,217-Q Quality (88.31, +1.91)</strong>, <strong>Held-Out Payload Cost (202.2 tok, -5.8%)</strong>, <strong>Synthetic 11-Scope Stress (100.0% PASS / 100.0% H@1, 0 leaks)</strong>, and <strong>Paired Sonnet 5.5 QA (24/34 = 70.6%, +14.7 pp vs v0.2.5)</strong> at <strong>11.2 ms</strong> effective latency—while outperforming an offline partial-whitening + masked-CSLS variant (Option B, <span class="code-inline">v0.2.6-Q2</span>) on balanced speed/accuracy and matching its peak Full quality at 1.84× lower tail latency.
+    </div>
+    <div class="verdict-box">
+      <strong>Addendum (final state, §6):</strong> Two bake-off upgrades were folded into the shipped tree: a pool-aware curated verbatim snippet floor (held-out DevBench paired Sonnet QA 5/8 → 7/8) and a prompt-cache-stable <span class="code-inline">mem_brief</span> payload that uses an ISO date in place of a relative age. Quality is unchanged and tokens rise by +4.4 (206.6t). A fourth DEV round of 53 configurations produced a champion that lifted real-date held-out LoCoMo from 62.78 to <strong>64.27</strong> but regressed LongMemEval-S (90.44 → 90.21, +12 tok), for a net held-out TOTAL of +0.04. It was <strong>rejected for porting</strong> under the zero-regression rule. The shipped state is <span class="code-inline">memd 0.2.6</span> + bake-off #1/#3: held-out 6-suite <strong>84.33</strong>, Full <strong>85.41</strong>, 57/57 tests on Windows and Linux.
+    </div>
+    <div class="cert-row">
+      <span class="badge ok">57/57 Win Py3.13</span>
+      <span class="badge ok">57/57 Linux Docker Py3.12</span>
+      <span class="badge ok">21/21 World 4 Probes</span>
+      <span class="badge ok">0 Security / Taint Leaks</span>
+      <span class="badge accent">0 New Models · 0 Search LLMs</span>
+      <span class="badge">Strict DEV-Only Tuning</span>
+    </div>
+  </header>
+
+  <!-- HEADLINE KPI ROW -->
+  <div class="kpi-grid">
+    <div class="kpi">
+      <div class="kpi-label">Held-Out 6-Suite TOTAL</div>
+      <div class="kpi-val">84.25</div>
+      <div class="kpi-sub">+0.80 · Q 86.38 (+1.54)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Full 2,217-Q Quality</div>
+      <div class="kpi-val">88.31</div>
+      <div class="kpi-sub">+1.91 Q · TOTAL 85.33</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Real-Date LoCoMo (829 Q)</div>
+      <div class="kpi-val">62.78</div>
+      <div class="kpi-sub">+3.17 Q · H@1 48.09%</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Paired Sonnet 5.5 QA</div>
+      <div class="kpi-val">70.6%</div>
+      <div class="kpi-sub">24/34 · 100% Synth H@1</div>
+    </div>
+  </div>
+
+  <!-- NAVIGATION -->
+  <div class="nav-bar">
+    <div class="tabs" role="tablist">
+      <button class="tab-btn active" data-tab="findings" role="tab" aria-selected="true">1. Benchmarks</button>
+      <button class="tab-btn" data-tab="arch" role="tab" aria-selected="false">2. Architecture</button>
+      <button class="tab-btn" data-tab="qa" role="tab" aria-selected="false">3. QA &amp; Stress</button>
+      <button class="tab-btn" data-tab="ablations" role="tab" aria-selected="false">4. Ablations</button>
+      <button class="tab-btn" data-tab="methods" role="tab" aria-selected="false">5. Methods</button>
+      <button class="tab-btn" data-tab="round4" role="tab" aria-selected="false">6. Addendum: Bake-Off &amp; Round 4</button>
+    </div>
+    <button class="mode-btn" id="btn-full-paper" title="Toggle all sections expanded for reading or printing">Full Paper</button>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- SECTION 1: BENCHMARKS & HELD-OUT PROGRESSION                          -->
+  <!-- ===================================================================== -->
+  <section class="section active" id="sec-findings">
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">Figure 1 · Five-Stage Untouched Held-Out &amp; Synthetic Progression (Real Ported v0.2.6)</div>
+        <div class="legend">
+          <span class="leg-item"><span class="swatch" style="background:var(--chart-3)"></span>MMS v12.7</span>
+          <span class="leg-item"><span class="swatch" style="background:var(--chart-2)"></span>Live v0.2.5</span>
+          <span class="leg-item"><span class="swatch" style="background:var(--chart-4)"></span>R3a v0.2.6</span>
+          <span class="leg-item"><span class="swatch" style="background:var(--chart-5)"></span>Option B (Q2)</span>
+          <span class="leg-item"><span class="swatch" style="background:var(--chart-1)"></span>Ported v0.2.6 (Opt A)</span>
+        </div>
+      </div>
+      <div class="chart-wrap">
+        <svg id="svg-main" class="chart" height="394" viewBox="0 0 680 394"></svg>
+        <div id="tip-main" class="tooltip"></div>
+      </div>
+      <div class="note">
+        Hover any row for exact progression across all five systems. Real Ported <span class="code-inline">memd 0.2.6</span> (Option A) executes directly from <span class="code-inline">src/memd/{search,vectors,temporal}.py</span> on untouched held-out splits with zero held-out tuning.
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">Table 1 · Master Controlled Retrieval Comparison (Shared Xenova/bge-small-en-v1.5, 0 Leaks)</div>
+        <div class="card-sub">Locked 70% Q / 20% Cost / 10% Speed Rubric</div>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>System / Stage</th>
+              <th class="num">HO 6S TOT</th>
+              <th class="num">HO Qual</th>
+              <th class="num">HO Tok</th>
+              <th class="num">HO ms</th>
+              <th class="num">HO 5S TOT</th>
+              <th class="num">Full TOT</th>
+              <th class="num">Full Qual</th>
+              <th class="num">LoCoMo Real</th>
+              <th class="num">Synth H@1</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>MMS v12.7.0 Hybrid (Peer)</td>
+              <td class="num">—</td>
+              <td class="num">—</td>
+              <td class="num">894.6t</td>
+              <td class="num">11.4</td>
+              <td class="num">67.44</td>
+              <td class="num">—</td>
+              <td class="num">—</td>
+              <td class="num">—</td>
+              <td class="num">—</td>
+            </tr>
+            <tr>
+              <td>Live memd v0.2.5 (01e0911)</td>
+              <td class="num">83.45</td>
+              <td class="num">84.84</td>
+              <td class="num">214.7t</td>
+              <td class="num">8.2</td>
+              <td class="num">82.36</td>
+              <td class="num">84.30</td>
+              <td class="num">86.40</td>
+              <td class="num">59.61</td>
+              <td class="num">87.5%</td>
+            </tr>
+            <tr>
+              <td>Round 3a Proto (v0.2.6)</td>
+              <td class="num">84.20</td>
+              <td class="num">85.91</td>
+              <td class="num">207.1t</td>
+              <td class="num">8.9</td>
+              <td class="num">82.87</td>
+              <td class="num">85.00</td>
+              <td class="num">87.59</td>
+              <td class="num">61.70</td>
+              <td class="num">97.5%</td>
+            </tr>
+            <tr>
+              <td>Round 3b Proto (v0.2.6-Q)</td>
+              <td class="num">84.18</td>
+              <td class="num">86.36</td>
+              <td class="num">205.1t</td>
+              <td class="num">11.2</td>
+              <td class="num">82.99</td>
+              <td class="num">85.07</td>
+              <td class="num">88.28</td>
+              <td class="num">62.75</td>
+              <td class="num">100.0%</td>
+            </tr>
+            <tr class="hl-alt">
+              <td>Round 3c Option B (v0.2.6-Q2)</td>
+              <td class="num">83.83</td>
+              <td class="num">86.36</td>
+              <td class="num">203.1t</td>
+              <td class="num">13.8</td>
+              <td class="num">82.77</td>
+              <td class="num">84.10</td>
+              <td class="num">88.31</td>
+              <td class="num pos">63.05</td>
+              <td class="num">100.0%</td>
+            </tr>
+            <tr class="hl-win">
+              <td>Ported memd v0.2.6 (Option A)</td>
+              <td class="num pos">84.25</td>
+              <td class="num pos">86.38</td>
+              <td class="num pos">202.2t</td>
+              <td class="num">11.2</td>
+              <td class="num pos">83.14</td>
+              <td class="num pos">85.33</td>
+              <td class="num pos">88.31</td>
+              <td class="num">62.78</td>
+              <td class="num pos">100.0%</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">Table 2 · Per-Suite Breakdown: Live v0.2.5 vs. Ported memd v0.2.6 (Untouched Held-Out &amp; Full)</div>
+        <div class="card-sub">Zero suite recall regressions; highest MRR@5 on all long-horizon &amp; update suites</div>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Suite (Pillar)</th>
+              <th class="num">v0.2.5 Q</th>
+              <th class="num">v0.2.6 Q</th>
+              <th class="num">Δ Q</th>
+              <th class="num">v0.2.6 R@5</th>
+              <th class="num">v0.2.6 H@1</th>
+              <th class="num">MRR@5</th>
+              <th class="num">Tok (Δ)</th>
+              <th class="num">Eff ms</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>DevBench* (Coding, HO)</td>
+              <td class="num">85.42</td>
+              <td class="num">83.33</td>
+              <td class="num warn">-2.09</td>
+              <td class="num">83.3%</td>
+              <td class="num">50.0%</td>
+              <td class="num">66.7</td>
+              <td class="num pos">150.9 (-16%)</td>
+              <td class="num">5.8</td>
+            </tr>
+            <tr>
+              <td>World 4 (Coding/Sec, HO)</td>
+              <td class="num">100.00</td>
+              <td class="num pos">100.00</td>
+              <td class="num">0.00</td>
+              <td class="num">100.0%</td>
+              <td class="num">100.0%</td>
+              <td class="num">100.0</td>
+              <td class="num">279.5 (-1%)</td>
+              <td class="num">23.5</td>
+            </tr>
+            <tr>
+              <td>XERJ (Updates, HO / Full)</td>
+              <td class="num">86.35 / 88.16</td>
+              <td class="num pos">86.56 / 89.51</td>
+              <td class="num pos">+0.21 / +1.35</td>
+              <td class="num">93.3%</td>
+              <td class="num">73.3%</td>
+              <td class="num">82.2</td>
+              <td class="num">106.6 (+6%)</td>
+              <td class="num">5.3</td>
+            </tr>
+            <tr class="hl-win">
+              <td>Negation (Updates, HO / Full)</td>
+              <td class="num">93.50 / 93.50</td>
+              <td class="num pos">96.75 / 97.40</td>
+              <td class="num pos">+3.25 / +3.90</td>
+              <td class="num">100.0%</td>
+              <td class="num pos">95.0%</td>
+              <td class="num pos">97.1</td>
+              <td class="num pos">102.4 (-13%)</td>
+              <td class="num">5.5</td>
+            </tr>
+            <tr class="hl-win">
+              <td>LoCoMo Locked (Long, HO)</td>
+              <td class="num">57.73</td>
+              <td class="num pos">61.23</td>
+              <td class="num pos">+3.50</td>
+              <td class="num">61.1%</td>
+              <td class="num">45.8%</td>
+              <td class="num">55.3</td>
+              <td class="num">239.4 (+6%)</td>
+              <td class="num">9.6</td>
+            </tr>
+            <tr class="hl-win">
+              <td>LoCoMo Real-Date (829 Q)</td>
+              <td class="num">59.61</td>
+              <td class="num pos">62.78</td>
+              <td class="num pos">+3.17</td>
+              <td class="num pos">62.3%</td>
+              <td class="num pos">48.1%</td>
+              <td class="num pos">57.5</td>
+              <td class="num">237.4 (+5%)</td>
+              <td class="num">9.2</td>
+            </tr>
+            <tr class="hl-win">
+              <td>LongMemEval-S (Long, HO)</td>
+              <td class="num">86.04</td>
+              <td class="num pos">90.44</td>
+              <td class="num pos">+4.40</td>
+              <td class="num pos">93.5%</td>
+              <td class="num pos">83.3%</td>
+              <td class="num pos">89.3</td>
+              <td class="num pos">334.4 (-12%)</td>
+              <td class="num">17.1</td>
+            </tr>
+            <tr class="hl-win">
+              <td>Synthetic 11-Scope (40 Probes)</td>
+              <td class="num">87.5%</td>
+              <td class="num pos">100.0%</td>
+              <td class="num pos">+12.5 pp</td>
+              <td class="num pos">100.0%</td>
+              <td class="num pos">100.0%</td>
+              <td class="num">100.0</td>
+              <td class="num">361.7 (+2%)</td>
+              <td class="num">14.1*</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="note">
+        *DevBench Held-Out has 6 positive + 2 negative queries (1 semantic Q moved Rank #1→#2; R@5 83.3% &amp; Neg 100% tied; payload -16.1%). Synthetic latency shows 14.1 ms median (25.5 ms eff). Real-Date LoCoMo R@5 (v0.2.5 → ported v0.2.6): Multi-Hop 62.9→69.5% (+6.6 pp, H@1 56.7%), Temporal 23.3→28.3% (+5.0 pp), Adversarial 45.7→49.7% (+4.0 pp), Open-Domain 67.4→70.3% (+2.9 pp), Single-Hop 38.5→39.7% (+1.2 pp).
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- SECTION 2: ARCHITECTURE & MATHEMATICAL FORMULATION                    -->
+  <!-- ===================================================================== -->
+  <section class="section" id="sec-arch">
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">Figure 2 · memd v0.2.6 Zero-LLM Hybrid Retrieval &amp; Fail-Closed Security Pipeline</div>
+        <div class="card-sub">Single shared INT8 BGE-small encoder · strict raw-cosine calibration boundary</div>
+      </div>
+      <div class="chart-wrap">
+        <svg id="svg-arch" class="chart" height="232" viewBox="0 0 680 232"></svg>
+      </div>
+      <div class="note">
+        Notice the critical geometric separation: <strong>centered cosine</strong> drives vector ranking, top-1 PRF, and implicit-update similarity checks (eliminating anisotropic cone crowding), while <strong>uncentered raw cosine</strong> remains untouched for z-score abstention, missing-entity overrides, and MMR clone deduplication.
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">Core Algorithmic Formulations Ported into src/memd/</div>
+        <div class="card-sub">Six pure-stdlib / numpy mechanisms totaling ~0.04 ms/query warm overhead</div>
+      </div>
+      <div class="eq-grid">
+        <div class="eq-box">
+          <span class="eq-tag">Mechanism 1 · vectors.py</span>
+          <div class="eq-title">Zero-Copy Per-Scope ABTT Centering</div>
+          <div class="formula">μ_S = mean({v_i : scope(i) ∈ S}),  |S| ≥ 120
+inv_i = (1 - 2α(v_i·μ_S) + α²‖μ_S‖²)^(-1/2)
+q_c   = norm(q - α·μ_S),  α = 0.85
+[s_raw, d_c] = E_S · [q, q_c]   (1 BLAS GEMM)
+s_cen(i) = (d_c(i) - α(μ_S·q_c)) · inv_i</div>
+          <p class="prose-muted">Avoids allocating an N×384 centered float32 copy (stores only an N-length float32 norm vector, ~4 KB per 1K rows). Strictly isolated per allowed scope subset <span class="code-inline">S</span>; invalidated atomically on DB write/redaction.</p>
+        </div>
+
+        <div class="eq-box">
+          <span class="eq-tag">Mechanism 2 · search.py</span>
+          <div class="eq-title">Negation Polarity &amp; Minimal-Pair Twins</div>
+          <div class="formula">neg_q = explicit_neg(q) ∨ passive_implicit_neg(q)
+bonus(d) = +0.022 · 𝟙[neg_q ∧ neg_doc(d)]
+∀(i,j) ∈ top12: cos(v_i,v_j) ≥ 0.80 ∧ pol_i ≠ pol_j
+  ⇒ Δ(neg_twin) = +0.011, Δ(pos_twin) = -0.008</div>
+          <p class="prose-muted">Passive/adjectival implicit cues (<span class="code-inline">is disabled</span>, <span class="code-inline">excluded</span>, <span class="code-inline">read-only</span>) avoid active-verb false positives, raising Held-Out Negation Q 93.5 → <strong>96.8</strong> (H@1 95.0%, Full 97.4).</p>
+        </div>
+
+        <div class="eq-box">
+          <span class="eq-tag">Mechanism 3 · temporal.py + search.py</span>
+          <div class="eq-title">Exact Calendar-Day &amp; Relative Temporal Scoring</div>
+          <div class="formula">d_sc(ts, D_q) = 1.0 (|Δd|≤1) | 0.60 (≤7) | 0.30 (mo)
+temp_bonus = 0.045·tsc·(0.45 + 0.55·cos)
+           + 0.025·d_sc·(0.40 + 0.60·cos)
+when_bonus = 0.014·𝟙[when_q ∧ body_cue]·(0.4+0.6·cos)</div>
+          <p class="prose-muted">Evaluated lazily on candidate rows without embedding date strings into vectors (preventing dense semantic collapse). Emits hit-level <span class="code-inline">date</span> automatically on multi-day state/count queries.</p>
+        </div>
+
+        <div class="eq-box">
+          <span class="eq-tag">Mechanism 4 · search.py</span>
+          <div class="eq-title">Centered Top-1 PRF &amp; Episodic Continuity</div>
+          <div class="formula">PRF: csim(i, top1) ∈ [0.20, 0.78), pol_i = pol_1
+  ⇒ sc_i' = min(sc_1 - 1e-4, sc_i + 0.015·(csim-0.20))
+Adj: seq ± 1 same scope/kind/day/pol, sim ∈ [0.55,0.90)
+  ⇒ sc_n' = min(sc_1 - 1e-4, sc_n + 0.30·sc_a·coh)</div>
+          <p class="prose-muted">Strictly post-abstention and strictly capped below Rank #1 (<span class="code-inline">sc_1 - 1e-4</span>). Recovers multi-hop follow-up turns and role-tagged rank-1 continuations without hurting abstention or Hit@1.</p>
+        </div>
+
+        <div class="eq-box">
+          <span class="eq-tag">Mechanism 5 · search.py</span>
+          <div class="eq-title">Burst Cap, Broad-Day Cap &amp; Clean FTS-OR</div>
+          <div class="formula">Porter-OR weight = 0.55, Trigram-OR = 0.35 (plain ≥4)
+OR-noise filter (21 light fn words) iff ¬had_and
+Burst cap: ≤3 (≤2 multi-ev) chunks per gap≤35 min,
+  allowing +1 iff uncovered query IDF ≥ 0.15</div>
+          <p class="prose-muted">Prevents a single verbose transcript session from monopolizing all 5 slots (LongMemEval-S R@5 88.0 → <strong>93.5%</strong>, -12.5% tokens) and adds a soft per-day cap=2 on broad multi-day queries.</p>
+        </div>
+
+        <div class="eq-box">
+          <span class="eq-tag">Mechanism 6 · search.py</span>
+          <div class="eq-title">Fail-Closed Cross-Scope Abstention Recovery</div>
+          <div class="formula">Allowed iff: scope≠None ∧ ¬public_repo_locked
+  ∧ all(vis(s)='private') ∧ target ∉ {'personal'}
+Strict guard on abstain: entity/version checks +
+  cov ≥ 0.45 ∨ (cos ≥ floor+0.08 ∧ z ≥ 2.10)</div>
+          <p class="prose-muted">Resolves cross-repo shared contracts when local repo abstains (Synthetic cross-repo probes 2/6 → <strong>6/6</strong>) while keeping <span class="code-inline">public_repo</span>, <span class="code-inline">personal</span>, and nonexistent versions 100% sealed.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- SECTION 3: PAIRED SONNET 5.5 QA & SYNTHETIC STRESS                    -->
+  <!-- ===================================================================== -->
+  <section class="section" id="sec-qa">
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">Figure 3 · Paired End-to-End claude-sonnet-5-5 Accuracy (34 Unseen Trials)</div>
+        <div class="legend">
+          <span class="leg-item"><span class="swatch" style="background:var(--chart-2)"></span>Live v0.2.5 (19/34)</span>
+          <span class="leg-item"><span class="swatch" style="background:var(--chart-4)"></span>R3a v0.2.6 (22/34)</span>
+          <span class="leg-item"><span class="swatch" style="background:var(--chart-1)"></span>Option A Core v0.2.6-Q (24/34)</span>
+          <span class="leg-item"><span class="swatch" style="background:var(--chart-5)"></span>Option B v0.2.6-Q2 (23/34)</span>
+        </div>
+      </div>
+      <div class="chart-wrap">
+        <svg id="svg-qa" class="chart" height="206" viewBox="0 0 680 206"></svg>
+        <div id="tip-qa" class="tooltip"></div>
+      </div>
+      <div class="flip-list">
+        <div class="flip-item">
+          <span class="flip-id">conv-47-3 (LoCoMo SH)</span>
+          <span class="flip-desc">"Do both James and John have pets?" (No) — Per-scope centering surfaces John's non-owner turn</span>
+          <span class="flip-tag">FLIP +1</span>
+        </div>
+        <div class="flip-item">
+          <span class="flip-id">conv-49-5 (LoCoMo TP)</span>
+          <span class="flip-desc">"Which country was Evan visiting in May 2023?" (Canada) — Surfaces May 2023 Rockies/Jasper trips</span>
+          <span class="flip-tag">FLIP +1</span>
+        </div>
+        <div class="flip-item">
+          <span class="flip-id">conv-50-2 (LoCoMo MH)</span>
+          <span class="flip-desc">"When did Dave see Aerosmith live?" — Episodic continuity + temporal boost recovers weekend prior to Mar 26</span>
+          <span class="flip-tag">FLIP +1</span>
+        </div>
+        <div class="flip-item">
+          <span class="flip-id">69fee5aa &amp; 352ab8bd (LME)</span>
+          <span class="flip-desc">Coin collection update (37→38) + HAMT 20% framerate improvement both flipped True with -13.3% LME tokens</span>
+          <span class="flip-tag">FLIPS +2</span>
+        </div>
+        <div class="flip-item">
+          <span class="flip-id">1c0ddc50 (LME Pref)</span>
+          <span class="flip-desc">Commute podcast history preference — flipped False→True under Option B whitening/CSLS (lowest USD $0.5266)</span>
+          <span class="flip-tag warn">OPT B +1</span>
+        </div>
+      </div>
+      <div class="note">
+        World 4 Real MCP Daemon (6 tasks incl. J02 nonexistent SDK v4 abstention &amp; J04 public_repo isolation): <strong>6/6 (100%)</strong>, <strong>0 leaks</strong>, <strong>0 hijacks</strong> across all arms. Option A core held MCP search p50 at <strong>67.7 ms</strong> (vs 56.2–70.0 ms v0.2.5 and 114.8 ms uncached Option B).
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">Table 3 · New 100% Synthetic Multi-Scope Daily Agent Workflow Stress Suite (40 Probes, 11 Scopes)</div>
+        <div class="card-sub">8 private repos + 2 public_repo + 1 global + git worktrees · zero real user data</div>
+      </div>
+      <p class="prose">
+        To measure production coding-agent failure modes absent from single-scope academic QA sets, we built a deterministic synthetic corpus (<span class="code-inline">synthetic_workflow_bench.py</span>) containing high-volume noisy passive <span class="code-inline">turn</span>/<span class="code-inline">tool</span> logs competing against curated <span class="code-inline">CONTEXT.md</span>/<span class="code-inline">STATE.md</span>/<span class="code-inline">DECISIONS.md</span> records and L0 facts across 11 scopes.
+      </p>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Stress Category (40 Probes Total)</th>
+              <th class="num">Probes</th>
+              <th class="num">Live v0.2.5</th>
+              <th class="num">R3a v0.2.6</th>
+              <th class="num">Ported v0.2.6</th>
+              <th>Primary Driver</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Curated Docs vs. Passive Turn/Tool Noise</td>
+              <td class="num">8</td>
+              <td class="num">8/8 (100%)</td>
+              <td class="num">8/8 (100%)</td>
+              <td class="num pos">8/8 (100%)</td>
+              <td>Kind authority (1.14 vs 0.68/0.60) + density discount</td>
+            </tr>
+            <tr>
+              <td>Superseding Architecture Decisions &amp; L0 State</td>
+              <td class="num">6</td>
+              <td class="num">6/6 (100%)</td>
+              <td class="num">6/6 (100%)</td>
+              <td class="num pos">6/6 (100%)</td>
+              <td>Revision-chain promotion + lineage context</td>
+            </tr>
+            <tr class="hl-win">
+              <td>Cross-Repo Shared Contracts (Local Abstain)</td>
+              <td class="num">6</td>
+              <td class="num neg">2/6 (33%)</td>
+              <td class="num pos">6/6 (100%)</td>
+              <td class="num pos">6/6 (100%)</td>
+              <td>Fail-closed <span class="code-inline">_compute_cross_scope(strict_abstain_guard=True)</span></td>
+            </tr>
+            <tr>
+              <td>Stale-File Drift Detection (<span class="code-inline">source_changed</span>)</td>
+              <td class="num">4</td>
+              <td class="num">4/4 (100%)</td>
+              <td class="num">4/4 (100%)</td>
+              <td class="num pos">4/4 (100%)</td>
+              <td>Live mtime verification on <span class="code-inline">source_uri</span></td>
+            </tr>
+            <tr class="hl-win">
+              <td>Multi-Turn Episode Continuity</td>
+              <td class="num">4</td>
+              <td class="num warn">3/4 (75%)</td>
+              <td class="num pos">4/4 (100%)</td>
+              <td class="num pos">4/4 (100%)</td>
+              <td>Same-session <span class="code-inline">seq ± 1</span> continuity propagation</td>
+            </tr>
+            <tr>
+              <td>Negative Abstention (Nonexistent Modules/vN)</td>
+              <td class="num">6</td>
+              <td class="num">6/6 (100%)</td>
+              <td class="num">6/6 (100%)</td>
+              <td class="num pos">6/6 (100%)</td>
+              <td>Calibrated z-score + entity &amp; compound-version guards</td>
+            </tr>
+            <tr class="hl-win">
+              <td>Strict <span class="code-inline">public_repo</span>, <span class="code-inline">personal</span> &amp; Taint Isolation</td>
+              <td class="num">6</td>
+              <td class="num warn">6/6 (83% H@1)</td>
+              <td class="num warn">6/6 (83% H@1)</td>
+              <td class="num pos">6/6 (100% H@1)</td>
+              <td>Zero leaks + Q4 negation/centering fixed S05 H@1</td>
+            </tr>
+            <tr class="hl-win">
+              <td><strong>Total (All 7 Stress Categories)</strong></td>
+              <td class="num"><strong>40</strong></td>
+              <td class="num"><strong>87.5% / 87.5% H@1</strong></td>
+              <td class="num"><strong>100% / 97.5% H@1</strong></td>
+              <td class="num pos"><strong>100.0% / 100.0% H@1</strong></td>
+              <td><strong>0 leaks · 14.1 ms med</strong></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- SECTION 4: DEV ABLATIONS, PARETO TRADE-OFF & NEGATIVE RESULTS         -->
+  <!-- ===================================================================== -->
+  <section class="section" id="sec-ablations">
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">Figure 4 · Strict DEV-Split Quality Climb Across Rounds 3a, 3b, and 3c</div>
+        <div class="legend">
+          <span class="leg-item"><span class="swatch" style="background:var(--chart-1)"></span>DEV 6-Suite Quality</span>
+          <span class="leg-item"><span class="swatch" style="background:var(--chart-4)"></span>DEV Real-Date LoCoMo</span>
+          <span class="leg-item"><span class="swatch" style="background:var(--chart-5)"></span>Synthetic H@1 %</span>
+        </div>
+      </div>
+      <div class="chart-wrap">
+        <svg id="svg-dev" class="chart" height="224" viewBox="0 0 680 224"></svg>
+        <div id="tip-dev" class="tooltip"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">Figure 5 · Held-Out Mean Memory Payload Tokens (Lower is Better; -5.8% Overall)</div>
+        <div class="legend">
+          <span class="leg-item"><span class="swatch" style="background:var(--chart-2)"></span>Live v0.2.5 (214.7t)</span>
+          <span class="leg-item"><span class="swatch" style="background:var(--chart-4)"></span>R3a v0.2.6 (207.1t)</span>
+          <span class="leg-item"><span class="swatch" style="background:var(--chart-5)"></span>Option B Q2 (203.1t)</span>
+          <span class="leg-item"><span class="swatch" style="background:var(--chart-1)"></span>Ported v0.2.6 (202.2t)</span>
+        </div>
+      </div>
+      <div class="chart-wrap">
+        <svg id="svg-tokens" class="chart" height="222" viewBox="0 0 680 222"></svg>
+        <div id="tip-tokens" class="tooltip"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">Table 4 · Option A vs. Option B Decision &amp; Rejected DEV Hypotheses (Negative Results)</div>
+        <div class="card-sub">Every rejected idea documented with its exact DEV empirical failure mode</div>
+      </div>
+      <p class="prose">
+        <strong>Why Option A (<span class="code-inline">v0.2.6</span>) was selected over Option B (<span class="code-inline">v0.2.6-Q2</span>):</strong> Option B added Frobenius-bounded 4-step Newton-Schulz partial whitening <span class="code-inline">W₂ = (Cov + 0.005I)^(-0.5)</span> blended 60/40 with centering plus cross-session masked candidate-pool CSLS (<span class="code-inline">top-160, k=10, β=0.28</span>). While Option B pushed Real-Date Held-Out LoCoMo to <strong>63.05</strong> (+0.27 Q over Option A; Adversarial R@5 54.9% vs 49.7%), recomputing per-scope covariance/NS matrices and 160×160 pool CSLS incurred a cold/multi-scope latency tax (Full 21.0 vs 11.4 ms; World 4 MCP p50 114.8 vs 67.7 ms). Option A wins Held-Out 6-Suite TOTAL (<strong>84.25 vs 83.83</strong>), Held-Out Quality (<strong>86.38 vs 86.36</strong>), Held-Out Tokens (<strong>202.2t vs 203.1t</strong>), Full TOTAL (<strong>85.33 vs 84.10</strong>), and Paired Sonnet QA (<strong>24/34 vs 23/34</strong>) with strictly O(N) zero-copy centering.
+      </p>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Rejected Hypothesis (DEV-Only)</th>
+              <th>Observed DEV Failure Mode</th>
+              <th>Root Cause</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="hl-bad">
+              <td>Low-Rank Truncated Whitening (<span class="code-inline">k=16..32</span>)</td>
+              <td>LongMemEval-S DEV dropped <span class="neg">89.64 → 87.53</span></td>
+              <td>Clamping the orthogonal tail to <span class="code-inline">λ=0.005</span> created a spectral cliff distorting rare topic axes.</td>
+            </tr>
+            <tr class="hl-bad">
+              <td>Unmasked Candidate-Pool CSLS</td>
+              <td>LongMemEval-S DEV dropped <span class="neg">89.64 → 88.23</span></td>
+              <td>Penalized coherent multi-chunk sessions whose genuine neighbors live in the same session.</td>
+            </tr>
+            <tr class="hl-bad">
+              <td>Single-Speaker Lead-Entity Penalty</td>
+              <td>Refuted during DEV X-ray prior to ablation</td>
+              <td>Adversarial speaker-swap gold facts lack the queried speaker (<span class="code-inline">16.0%</span> gold vs <span class="code-inline">4.8%</span> distractor).</td>
+            </tr>
+            <tr class="hl-bad">
+              <td>Zero-Mean CSLS (<span class="code-inline">r_k - mean(r_k)</span>)</td>
+              <td>Synthetic H@1 dropped <span class="neg">100 → 97.5%</span>, +6t</td>
+              <td>Shifted top-M pool floor upward, pulling borderline distractors past adaptive gap pruning.</td>
+            </tr>
+            <tr class="hl-bad">
+              <td>Tighter Single-OR BM25 Scaling (<span class="code-inline">0.10</span>)</td>
+              <td>XERJ DEV dropped <span class="neg">91.4 → 87.7</span></td>
+              <td>Starved paraphrase queries that matched only one discriminating technical keyword.</td>
+            </tr>
+            <tr class="hl-bad">
+              <td>Episodic Adjacency <span class="code-inline">seq ± 2</span> / Whitened Gate</td>
+              <td>LoCoMo DEV dipped <span class="neg">60.95 → 60.80</span> / <span class="neg">60.55</span></td>
+              <td>Distance-2 turns frequently cross conversational topic shifts inside the same day.</td>
+            </tr>
+            <tr class="hl-bad">
+              <td>Top-2 PRF / Role-QA Dual Window</td>
+              <td>LoCoMo DEV <span class="neg">61.23 → 61.16</span>; 0 snippet gain</td>
+              <td>Diluted top-1 anchor precision when Rank #2 was a distractor; existing centering already captured answer spans.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- SECTION 5: METHODS, SECURITY INVARIANTS & REPRODUCIBILITY             -->
+  <!-- ===================================================================== -->
+  <section class="section" id="sec-methods">
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">Experimental Protocol &amp; Anti-Leakage Discipline</div>
+        <div class="card-sub">Strict separation of DEV hill-climbing vs. single-shot untouched Held-Out lock</div>
+      </div>
+      <ul class="clean">
+        <li><strong>Locked Rubric &amp; Fixed Encoder:</strong> Every experiment used the identical <strong>70% Quality / 20% Cost / 10% Speed</strong> rubric across three balanced pillars (Coding/Project: DevBench + World 4; Updates/Negation: XERJ + Negation; Long-Horizon: LoCoMo + LongMemEval-S), with shared local INT8 <span class="code-inline">Xenova/bge-small-en-v1.5</span> (384-d), zero new model downloads, and zero search-time LLM calls.</li>
+        <li><strong>Zero Held-Out Tuning:</strong> All Round 3a, 3b, and 3c hypotheses were screened exclusively on <span class="code-inline">build_splits()["dev"]</span> and DEV real-date LoCoMo. Each wave locked exactly ONE champion configuration before executing a single verification pass on untouched held-out splits and paired <span class="code-inline">claude-sonnet-5-5</span> QA.</li>
+        <li><strong>Synthetic Privacy Boundary:</strong> The 11-scope workflow stress suite is 100% programmatically generated (<span class="code-inline">acme-*</span> synthetic repositories and fake canary strings). Zero real daily transcripts, <span class="code-inline">.env</span>, <span class="code-inline">.tokens</span>, <span class="code-inline">.secrets</span>, vault records, or live daemon databases were accessed.</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">Security, Isolation &amp; Cross-Platform CI Verification</div>
+        <div class="card-sub">Zero regressions on TMA-NM trust lattice, public_repo lock, and redaction invalidation</div>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Invariant / Verification Gate</th>
+              <th>Enforcement Mechanism in memd 0.2.6</th>
+              <th class="num">Result</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="hl-win">
+              <td>Per-Scope Centering Isolation</td>
+              <td><span class="code-inline">_get_scope_centered_bundle_locked</span> computes <span class="code-inline">μ_S</span> strictly over rows inside allowed <span class="code-inline">scopes</span>; verified by unit test adding 150 biased private docs with 0.000000 drift in <span class="code-inline">public_repo</span> mean or <span class="code-inline">dstats</span>.</td>
+              <td class="num pos">PASS (0 leaks)</td>
+            </tr>
+            <tr class="hl-win">
+              <td>Fail-Closed Cross-Scope Recovery</td>
+              <td>Double-checks <span class="code-inline">¬public_repo_locked</span> and <span class="code-inline">all(vis='private')</span>, excludes <span class="code-inline">personal</span>, and applies entity/version guards + calibrated z-score before surfacing any sibling contract.</td>
+              <td class="num pos">PASS (0 leaks)</td>
+            </tr>
+            <tr class="hl-win">
+              <td>Cache Invalidation &amp; Concurrency</td>
+              <td><span class="code-inline">VectorIndex._centered_cache</span> cleared inside <span class="code-inline">_load_from_db_locked()</span>; bypasses cache if concurrent write races <span class="code-inline">cache_ver=None</span>; 2-column GEMM executes under <span class="code-inline">self._lock</span>.</td>
+              <td class="num pos">PASS</td>
+            </tr>
+            <tr>
+              <td>Windows Native CI</td>
+              <td><span class="code-inline">.venv\Scripts\python.exe -m pytest -v</span> (Python 3.13.14, incl. 4 new v0.2.6 regression tests)</td>
+              <td class="num pos">55/55 (10.74s)</td>
+            </tr>
+            <tr>
+              <td>Linux Docker Container CI</td>
+              <td><span class="code-inline">python:3.12-slim</span> (Python 3.12.16, clean copy of <span class="code-inline">src/ tests/ skills/ benchmarks/</span>)</td>
+              <td class="num pos">55/55 (7.75s)</td>
+            </tr>
+            <tr>
+              <td>World 4 Offline Retrieval Probe</td>
+              <td><span class="code-inline">python -m benchmarks.eval_v4_retrieval</span> (Batteries F 5/5, G 4/4, H 4/4, I 4/4, J 4/4)</td>
+              <td class="num pos">21/21 (100%)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="note">
+        <strong>Ported Source Files:</strong> <span class="code-inline">pyproject.toml</span> (0.2.6), <span class="code-inline">src/memd/__init__.py</span>, <span class="code-inline">src/memd/temporal.py</span> (+81 LoC), <span class="code-inline">src/memd/vectors.py</span> (+214 LoC), <span class="code-inline">src/memd/search.py</span> (+754/-465 LoC net DRY refactor), <span class="code-inline">tests/test_hybrid_retrieval.py</span> (+313 LoC, 4 new regression suites). Archived raw JSON evidence lives in <span class="code-inline">docs/study-archive/2026-12-09_v2.5-to-v2.6-retrieval-hillclimb/data/</span>.
+      </div>
+    </div>
+  </section>
+
+
+  <!-- ===================================================================== -->
+  <!-- SECTION 6: ADDENDUM — BAKE-OFF #1/#3 INTEGRATION & ROUND 4            -->
+  <!-- ===================================================================== -->
+  <section class="section" id="sec-round4">
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">6.1 · Bake-Off Upgrades Integrated Into the Shipped Tree (#1 and #3; #2 Rejected)</div>
+        <div class="card-sub">Verified by the parallel bake-off study on top of ported v0.2.6, then applied as one patch</div>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr><th>Upgrade</th><th>Change</th><th>Evidence</th><th>Decision</th></tr>
+          </thead>
+          <tbody>
+            <tr class="hl-win">
+              <td>#1 Curated verbatim floor</td>
+              <td>Curated <span class="code-inline">decision</span>/<span class="code-inline">episode</span>/<span class="code-inline">note</span>/<span class="code-inline">doc</span> hits ≤700 chars with no role tags are passed through verbatim instead of being cut by the 220-char extractive trigger (<span class="code-inline">search.py</span>).</td>
+              <td>Held-out quality unchanged (86.38). Only 5 of 93 bake-off contexts changed, all curated DevBench notes. Paired Sonnet QA on held-out DevBench rose from <strong>5/8 to 7/8</strong>. Global payload +4.4t.</td>
+              <td class="pos">Integrated</td>
+            </tr>
+            <tr class="hl-win">
+              <td>#3 Cache-stable <span class="code-inline">mem_brief</span></td>
+              <td>An immutable ISO <span class="code-inline">date</span> replaces the per-minute <span class="code-inline">age</span> string, and a deterministic <span class="code-inline">(scope, key)</span> tie-break is added (<span class="code-inline">context.py</span>).</td>
+              <td>Unique brief payloads across +1m/+25m/+3h/+10d offsets went from 4 to <strong>1</strong>, so the prompt-cache prefix stays byte-stable. Cost: +9 tokens on a 4-fact brief.</td>
+              <td class="pos">Integrated</td>
+            </tr>
+            <tr class="hl-bad">
+              <td>#2 Adaptive-cutoff relaxation</td>
+              <td>Loosens <span class="code-inline">ADAPTIVE_GAP_RATIO</span> and the dominant-top-1 cutoff.</td>
+              <td>A DEV ceiling test with cutoffs disabled gave +0.00 pp R@5 on 4 suites and +0.50 pp on LoCoMo. All 11 variants lowered the DEV composite (−0.18 to −0.95).</td>
+              <td class="neg">Rejected</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="note">After applying the patch, 57/57 tests pass on Windows Python 3.13.14 (10.5 s) and on Linux Docker <span class="code-inline">python:3.12-slim</span> (Python 3.12.16, 8.0 s), re-run on the final tree.</div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">6.2 · Round 4 DEV Hill-Climb (4 Waves, 53 Runs incl. 4 Baseline Re-runs, DEV Splits Only)</div>
+        <div class="card-sub">Baseline is shipped v0.2.6 + #1/#3. Hypotheses came from a DEV failure-mode X-ray of XERJ and real-date LoCoMo.</div>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr><th>Hypothesis</th><th>Mechanism</th><th class="num">DEV 6-Suite</th><th class="num">DEV RD-LoCoMo</th><th>Outcome</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Baseline</td><td>v0.2.6 + #1/#3</td><td class="num">85.70–86.51*</td><td class="num">60.95</td><td>—</td></tr>
+            <tr class="hl-bad"><td>H1 local implicit-update centering</td><td>Candidate-pool centering for the update gate</td><td class="num neg">84.92–85.71</td><td class="num">60.95</td><td>XERJ 91.5 → 81–88</td></tr>
+            <tr class="hl-bad"><td>H3 FTS-OR damping</td><td>Weaker single-term OR, more cosine weight</td><td class="num neg">85.96–86.43</td><td class="num">60.76–60.85</td><td>No gain; XERJ/LoCoMo dip</td></tr>
+            <tr class="hl-bad"><td>H4 cached partial whitening + CSLS</td><td>Per-scope W₂ (Option B lineage), warm-cached</td><td class="num neg">85.48–86.40</td><td class="num">60.35–61.11</td><td>+6–7 ms on uncached variants</td></tr>
+            <tr class="hl-bad"><td>H6 corpus-mean update gate</td><td><span class="code-inline">min_n=60</span> centered implicit-update gate</td><td class="num neg">85.10–85.59</td><td class="num">60.95–60.98</td><td>XERJ regresses</td></tr>
+            <tr class="hl-alt"><td>H2a explicit-date abstention fix</td><td>Exact-date matches count as coverage and can override a false abstention</td><td class="num">Q ±0</td><td class="num pos">61.39</td><td>Kept in champion</td></tr>
+            <tr class="hl-alt"><td>H5b episodic adjacency</td><td><span class="code-inline">EPISODIC_ADJ_ANCHORS=2, ALPHA=0.22</span></td><td class="num">86.47</td><td class="num pos">61.13</td><td>Kept in champion</td></tr>
+            <tr class="hl-alt"><td>H7 centered-cosine margin + centered CSLS</td><td>Margin over the median centered cosine; per-scope cached hubness vector</td><td class="num">86.33</td><td class="num pos">61.08</td><td>Kept (tuned in Wave 4)</td></tr>
+            <tr class="hl-alt"><td>H8 boundary stitching</td><td>Pull the tail and head sentences of same-minute neighbor chunks into top-3 snippets</td><td class="num">86.27</td><td class="num">60.95</td><td>Kept (recovers amputated numeric answers)</td></tr>
+            <tr class="hl-bad"><td>ABTT top-K PC damping</td><td>Subspace iteration removing 1–3 dominant PCs</td><td class="num neg">85.97–86.32</td><td class="num">60.55–61.11</td><td>No gain, +1 ms</td></tr>
+            <tr class="hl-win"><td>Wave 4 champion <span class="code-inline">W4_c020_b35_k10</span></td><td>H2a + H5b + H8 + centered margin 0.020 + CSLS β=0.35, k=10</td><td class="num pos">86.73</td><td class="num pos">61.80</td><td>Locked by DEV composite</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="note">*Run-to-run speed jitter matters here. The identical baseline scored between 85.70 and 86.51 across waves because effective latency varied from 11.0 to 16.8 ms. That 0.8-point noise band is larger than every Round 4 DEV gain. The champion's +0.22 lead came partly from a single World 4 DEV probe (97.5 → 100). Its LoCoMo-only gains were real but small: locked +0.47 and real-date +0.85 on DEV.</div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">Figure 6 · Single-Shot Untouched Held-Out: Shipped v0.2.6 vs. Round 4 Champion (same process, same encoder)</div>
+        <div class="legend">
+          <span class="leg-item"><span class="swatch" style="background:var(--chart-1)"></span>Shipped v0.2.6 + #1/#3</span>
+          <span class="leg-item"><span class="swatch" style="background:var(--chart-4)"></span>R4 champion</span>
+        </div>
+      </div>
+      <div class="pbar-row"><div class="pbar-lbl">DevBench Q</div><div class="pbar-track"><div class="pbar a" style="width:83.33%"></div><div class="pbar b" style="width:83.33%"></div></div><div class="pbar-val">83.33 · ±0</div></div>
+      <div class="pbar-row"><div class="pbar-lbl">XERJ Q</div><div class="pbar-track"><div class="pbar a" style="width:86.56%"></div><div class="pbar b" style="width:86.56%"></div></div><div class="pbar-val">86.56 · ±0</div></div>
+      <div class="pbar-row"><div class="pbar-lbl">Negation Q</div><div class="pbar-track"><div class="pbar a" style="width:96.75%"></div><div class="pbar b" style="width:96.75%"></div></div><div class="pbar-val">96.75 · ±0</div></div>
+      <div class="pbar-row"><div class="pbar-lbl">LoCoMo (locked) Q</div><div class="pbar-track"><div class="pbar a" style="width:61.23%"></div><div class="pbar b" style="width:62.13%"></div></div><div class="pbar-val pos">+0.91</div></div>
+      <div class="pbar-row"><div class="pbar-lbl">LoCoMo real-date Q</div><div class="pbar-track"><div class="pbar a" style="width:62.78%"></div><div class="pbar b" style="width:64.27%"></div></div><div class="pbar-val pos">+1.49</div></div>
+      <div class="pbar-row"><div class="pbar-lbl">LongMemEval-S Q</div><div class="pbar-track"><div class="pbar a" style="width:90.44%"></div><div class="pbar b" style="width:90.21%"></div></div><div class="pbar-val neg">−0.23</div></div>
+      <div class="pbar-row"><div class="pbar-lbl">World 4 Q</div><div class="pbar-track"><div class="pbar a" style="width:100%"></div><div class="pbar b" style="width:100%"></div></div><div class="pbar-val">100 · ±0</div></div>
+      <div class="pbar-row"><div class="pbar-lbl">Synthetic H@1</div><div class="pbar-track"><div class="pbar a" style="width:100%"></div><div class="pbar b" style="width:100%"></div></div><div class="pbar-val">100 · ±0</div></div>
+      <div class="note">Bars use a 0–100 scale with no axis truncation. The deltas are small by design, and that is the finding.</div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">Table 6 · Held-Out, Full, Real-Date and Synthetic Verification (single shot, <span class="code-inline">data/round4/r4_heldout_verify.json</span>)</div>
+        <div class="card-sub">70% Q / 20% Cost / 10% Speed · sec=True and 0 leaks for both systems</div>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr><th>Metric</th><th class="num">Shipped v0.2.6 + #1/#3</th><th class="num">R4 champion</th><th class="num">Δ</th></tr>
+          </thead>
+          <tbody>
+            <tr class="hl-win"><td>Held-Out 6-Suite TOTAL</td><td class="num">84.33</td><td class="num">84.37</td><td class="num">+0.04 (noise)</td></tr>
+            <tr><td>↳ Quality / Cost / Speed</td><td class="num">86.38 / 79.48 / 79.71</td><td class="num">86.50 / 79.44 / 79.36</td><td class="num">+0.12 / −0.04 / −0.35</td></tr>
+            <tr><td>↳ Mean tokens / eff. latency</td><td class="num">206.6t / 10.2 ms</td><td class="num">207.1t / 10.4 ms</td><td class="num">+0.5t / +0.2 ms</td></tr>
+            <tr><td>Held-Out 5-Suite TOTAL</td><td class="num">83.12</td><td class="num">83.19</td><td class="num">+0.07</td></tr>
+            <tr><td>Full 2,217-Q TOTAL / Quality</td><td class="num">85.41 / 88.31</td><td class="num">85.42 / 88.60</td><td class="num">+0.01 / +0.29</td></tr>
+            <tr><td>Full eff. latency</td><td class="num">10.5 ms</td><td class="num">11.6 ms</td><td class="num neg">+1.2 ms</td></tr>
+            <tr><td>LoCoMo locked held-out (Q / R@5 / H@1)</td><td class="num">61.23 / 61.07 / 45.79</td><td class="num">62.13 / 61.96 / 47.01</td><td class="num pos">+0.91 / +0.89 / +1.22</td></tr>
+            <tr><td>LoCoMo real-date held-out, 829 Q (Q / R@5 / H@1)</td><td class="num">62.78 / 62.34 / 48.09</td><td class="num">64.27 / 63.99 / 49.31</td><td class="num pos">+1.49 / +1.65 / +1.22</td></tr>
+            <tr><td>↳ Real-date R@5 ADV / MH / SH / TP</td><td class="num">49.7 / 69.5 / 39.7 / 28.3</td><td class="num">52.3 / 70.6 / 44.6 / 30.3</td><td class="num pos">+2.6 / +1.1 / +4.9 / +2.0</td></tr>
+            <tr class="hl-bad"><td>LongMemEval-S held-out (Q / MRR5 / tok)</td><td class="num">90.44 / 89.35 / 334.4t</td><td class="num">90.21 / 88.43 / 346.8t</td><td class="num neg">−0.23 / −0.92 / +12.4t</td></tr>
+            <tr><td>DevBench · XERJ · Negation · World 4 held-out Q</td><td class="num">83.33 · 86.56 · 96.75 · 100</td><td class="num">83.33 · 86.56 · 96.75 · 100</td><td class="num">±0 (XERJ −3.8t)</td></tr>
+            <tr><td>Synthetic 11-scope stress (PASS / H@1 / leaks / med ms)</td><td class="num">100 / 100 / 0 / 12.3</td><td class="num">100 / 100 / 0 / 10.0</td><td class="num">±0</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <div class="card-title">6.3 · Decision and Next Hypotheses</div>
+      </div>
+      <p class="prose">
+        <strong>Decision: do not port the Round 4 champion.</strong> It fails the pre-registered zero-suite-regression gate on LongMemEval-S (−0.23 Q, −0.92 pp MRR5, +12.4 tokens). Its held-out TOTAL gain (+0.04) is far inside the speed-noise band measured in §6.2, and it adds +1.2 ms on Full. Paired Sonnet QA was skipped for a candidate already rejected on retrieval, to avoid spending on a non-port. The shipped state is <span class="code-inline">memd 0.2.6</span> + bake-off #1/#3.
+      </p>
+      <p class="prose">
+        <strong>What Round 4 did establish.</strong> Explicit-date abstention repair, tighter episodic adjacency and centered-margin + cached CSLS together raise held-out conversational recall: real-date LoCoMo reaches 64.27, and single-hop R@5 gains +4.9 pp. Those are the largest LoCoMo gains in the series. The LongMemEval-S regression did not appear on DEV, where LongMemEval-S held at 95.07 in every wave. The +12-token growth points to H8 boundary stitching, which fires on role-tagged pools, and LongMemEval-S is fully role-tagged. That is a hypothesis to test in a fresh DEV round. Re-tuning against this held-out result would break the protocol.
+      </p>
+      <ul class="prose">
+        <li><strong>R5-a:</strong> LoCoMo-only R4 subset (H2a + H5b + H7) without H8, re-validated on DEV with a LongMemEval-S token guard.</li>
+        <li><strong>R5-b:</strong> Gate H8 stitching on chunk-continuation evidence that LongMemEval-S continuation chunks lack, or cap stitched characters per hit.</li>
+        <li><strong>R5-c (methodology):</strong> Score the speed pillar as the median of 3 repeated timing passes so that DEV selection is not dominated by ~0.8-point latency jitter.</li>
+      </ul>
+    </div>
+  </section>
+
+</div>
+
+<script>
+(function() {
+  var NS = 'http://www.w3.org/2000/svg';
+  function el(tag, attrs, text) {
+    var n = document.createElementNS(NS, tag);
+    if (attrs) {
+      Object.keys(attrs).forEach(function(k) { n.setAttribute(k, String(attrs[k])); });
+    }
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+
+  function bindTip(tipEl, container, target, html) {
+    target.addEventListener('mouseenter', function() {
+      tipEl.innerHTML = html;
+      tipEl.classList.add('show');
+    });
+    target.addEventListener('mousemove', function(e) {
+      var r = container.getBoundingClientRect();
+      var x = e.clientX - r.left + 12;
+      var y = e.clientY - r.top - 10;
+      if (x + 275 > r.width) x = Math.max(4, e.clientX - r.left - 280);
+      if (y + 120 > r.height) y = Math.max(4, r.height - 124);
+      tipEl.style.left = x + 'px';
+      tipEl.style.top = y + 'px';
+    });
+    target.addEventListener('mouseleave', function() { tipEl.classList.remove('show'); });
+  }
+
+  // ---- FIGURE 1: 5-STAGE HELD-OUT PROGRESSION ----
+  var mainData = [
+    { label: '6-Suite TOTAL', mms: null, v25: 83.45, r3a: 84.20, q2: 83.83, v26: 84.25, note: 'All-time record (+0.80 vs v0.2.5) · Q 86.38 · 202.2t (-5.8%) · 11.2ms' },
+    { label: '6-Suite Quality', mms: null, v25: 84.84, r3a: 85.91, q2: 86.36, v26: 86.38, note: 'All-time Held-Out Quality record (+1.54 Q vs v0.2.5)' },
+    { label: '5-Suite TOTAL', mms: 67.44, v25: 82.36, r3a: 82.87, q2: 82.77, v26: 83.14, note: '+15.70 vs MMS v12.7 Hybrid (180.8t vs 894.6t; 8.2ms)' },
+    { label: 'Full 2,217-Q Qual', mms: null, v25: 86.40, r3a: 87.59, q2: 88.31, v26: 88.31, note: 'Ties all-time Full Q record (+1.91 Q) at 1.84x lower latency (11.4 vs 21.0ms)' },
+    { label: 'LongMemEval-S Q', mms: null, v25: 86.04, r3a: 90.65, q2: 90.32, v26: 90.44, note: 'R@5 88.0→93.5% · MRR@5 89.3 (best) · 382→334.4t (-12.5%)' },
+    { label: 'LoCoMo Real-Date', mms: null, v25: 59.61, r3a: 61.70, q2: 63.05, v26: 62.78, note: '829 Q · +3.17 Q · H@1 48.09% (best) · MRR5 57.50% (best) · 9.2ms' },
+    { label: 'LoCoMo Locked', mms: null, v25: 57.73, r3a: 59.77, q2: 61.17, v26: 61.23, note: '+3.50 Q · R@5 61.1% · H@1 45.8% · MRR@5 55.3%' },
+    { label: 'Negation Q', mms: null, v25: 93.50, r3a: 95.12, q2: 96.75, v26: 96.75, note: 'R@5 100% · H@1 90→95% · Full Neg Q 97.4 (94.3t)' },
+    { label: 'XERJ Q', mms: null, v25: 86.35, r3a: 86.56, q2: 86.56, v26: 86.56, note: 'R@5 93.3% · MRR@5 82.2 · Full XERJ Q 88.16→89.51 (+1.35)' },
+    { label: 'DevBench Q*', mms: null, v25: 85.42, r3a: 83.33, q2: 83.33, v26: 83.33, note: 'R@5 83.3% & Neg 100% tied · Payload cut 179.9→150.9t (-16.1%)' },
+    { label: 'World 4 Q', mms: null, v25: 100.0, r3a: 100.0, q2: 100.0, v26: 100.0, note: '100% pass/top1/abs · 21/21 eval_v4_retrieval · 0 leaks' },
+    { label: 'Synthetic H@1', mms: null, v25: 87.50, r3a: 97.50, q2: 100.0, v26: 100.0, note: '40 probes / 11 scopes · 100% PASS / R@5 / H@1 · 0 leaks · 14.1ms med' }
+  ];
+
+  function drawMain() {
+    var svg = document.getElementById('svg-main');
+    var tip = document.getElementById('tip-main');
+    var wrap = svg.parentElement;
+    svg.innerHTML = '';
+    var left = 124, right = 608, top = 6, rowH = 31;
+    var scale = function(v) { return left + (v / 100) * (right - left); };
+
+    [0, 25, 50, 75, 100].forEach(function(t) {
+      var x = scale(t);
+      svg.appendChild(el('line', { x1: x, y1: top, x2: x, y2: top + mainData.length * rowH, stroke: 'var(--border)', 'stroke-width': 1, 'stroke-dasharray': t === 0 ? '' : '2,3' }));
+      svg.appendChild(el('text', { x: x, y: top + mainData.length * rowH + 13, 'text-anchor': 'middle', fill: 'var(--muted-foreground)', 'font-size': 10, 'font-family': 'var(--font-mono)' }, t));
+    });
+
+    mainData.forEach(function(d, i) {
+      var y = top + i * rowH;
+      var g = el('g', { class: 'bar-row' });
+      g.appendChild(el('rect', { class: 'row-hl', x: 0, y: y, width: 680, height: rowH - 2, rx: 4, fill: 'var(--foreground)' }));
+      g.appendChild(el('text', { x: left - 8, y: y + 18, 'text-anchor': 'end', fill: 'var(--foreground)', 'font-size': 11, 'font-weight': (i < 4 || i === 5 || i === 11) ? 700 : 400 }, d.label));
+
+      if (d.mms !== null) {
+        g.appendChild(el('rect', { x: left, y: y + 1.5, width: scale(d.mms) - left, height: 4.4, rx: 1.5, fill: 'var(--chart-3)' }));
+        g.appendChild(el('rect', { x: left, y: y + 6.9, width: scale(d.v25) - left, height: 4.5, rx: 1.5, fill: 'var(--chart-2)' }));
+        g.appendChild(el('rect', { x: left, y: y + 12.4, width: scale(d.r3a) - left, height: 4.5, rx: 1.5, fill: 'var(--chart-4)' }));
+        g.appendChild(el('rect', { x: left, y: y + 17.9, width: scale(d.q2) - left, height: 4.5, rx: 1.5, fill: 'var(--chart-5)' }));
+        g.appendChild(el('rect', { x: left, y: y + 23.4, width: scale(d.v26) - left, height: 5.2, rx: 1.5, fill: 'var(--chart-1)' }));
+      } else {
+        g.appendChild(el('rect', { x: left, y: y + 3.0, width: scale(d.v25) - left, height: 5.2, rx: 1.5, fill: 'var(--chart-2)' }));
+        g.appendChild(el('rect', { x: left, y: y + 9.2, width: scale(d.r3a) - left, height: 5.2, rx: 1.5, fill: 'var(--chart-4)' }));
+        g.appendChild(el('rect', { x: left, y: y + 15.4, width: scale(d.q2) - left, height: 5.2, rx: 1.5, fill: 'var(--chart-5)' }));
+        g.appendChild(el('rect', { x: left, y: y + 21.6, width: scale(d.v26) - left, height: 6.0, rx: 1.5, fill: 'var(--chart-1)' }));
+      }
+
+      var delta = d.v26 - d.v25;
+      var dStr = delta > 0.005 ? '+' + delta.toFixed(2) : (delta < -0.005 ? delta.toFixed(2) : '0.00');
+      var dCol = delta > 0.005 ? 'var(--success)' : (delta < -0.005 ? 'var(--warning)' : 'var(--muted-foreground)');
+      g.appendChild(el('text', { x: right + 8, y: y + 13, fill: 'var(--foreground)', 'font-size': 10.5, 'font-family': 'var(--font-mono)', 'font-weight': 700 }, d.v26 >= 100 ? '100.0' : d.v26.toFixed(2)));
+      g.appendChild(el('text', { x: right + 8, y: y + 24, fill: dCol, 'font-size': 9.5, 'font-family': 'var(--font-mono)', 'font-weight': 600 }, dStr));
+
+      var mmsL = d.mms !== null ? '<div class="tooltip-mono">MMS v12.7: ' + d.mms.toFixed(2) + '</div>' : '';
+      bindTip(tip, wrap, g, '<div class="tooltip-title">' + d.label + '</div>' + mmsL + '<div class="tooltip-mono">v0.2.5: ' + d.v25.toFixed(2) + ' → R3a: ' + d.r3a.toFixed(2) + '<br>Opt B (Q2): ' + d.q2.toFixed(2) + ' → <b>Ported v0.2.6: ' + d.v26.toFixed(2) + '</b> (' + dStr + ')</div><div style="margin-top:3px;color:var(--muted-foreground)">' + d.note + '</div>');
+      svg.appendChild(g);
+    });
+  }
+
+  // ---- FIGURE 2: PIPELINE ARCHITECTURE SVG ----
+  function drawArch() {
+    var svg = document.getElementById('svg-arch');
+    svg.innerHTML = '';
+
+    var defs = el('defs');
+    var mk = el('marker', { id: 'arr', viewBox: '0 0 10 10', refX: 8, refY: 5, markerWidth: 6, markerHeight: 6, orient: 'auto-start-reverse' });
+    mk.appendChild(el('path', { d: 'M 0 1 L 10 5 L 0 9 z', fill: 'var(--muted-foreground)' }));
+    defs.appendChild(mk);
+    svg.appendChild(defs);
+
+    function box(x, y, w, h, title, sub, accent) {
+      var g = el('g');
+      g.appendChild(el('rect', { x: x, y: y, width: w, height: h, rx: 6, fill: 'var(--secondary)', stroke: accent || 'var(--border)', 'stroke-width': accent ? 1.6 : 1 }));
+      g.appendChild(el('text', { x: x + w / 2, y: y + 18, 'text-anchor': 'middle', fill: 'var(--foreground)', 'font-size': 10.2, 'font-weight': 700 }, title));
+      if (sub) {
+        g.appendChild(el('text', { x: x + w / 2, y: y + 32, 'text-anchor': 'middle', fill: 'var(--muted-foreground)', 'font-size': 8.8, 'font-family': 'var(--font-mono)' }, sub));
+      }
+      svg.appendChild(g);
+    }
+    function arrow(x1, y1, x2, y2) {
+      svg.appendChild(el('line', { x1: x1, y1: y1, x2: x2, y2: y2, stroke: 'var(--muted-foreground)', 'stroke-width': 1.2, 'marker-end': 'url(#arr)' }));
+    }
+
+    // Row 1: Query -> Parallel Channels
+    box(8, 16, 118, 44, 'Query + Scope Auth', 'TMA-NM Fail-Closed', 'var(--chart-1)');
+    box(156, 4, 152, 42, 'Lexical Channels', 'Porter AND/OR · Tri ≥4 · OR-stop', 'var(--chart-2)');
+    box(156, 56, 152, 46, 'Per-Scope ABTT Dense', '2-Col GEMM: [raw, cen] (μ_S)', 'var(--chart-1)');
+    box(156, 112, 152, 42, 'L0 State & Revision', 'Supersession head + facts', 'var(--chart-4)');
+
+    arrow(126, 30, 154, 24);
+    arrow(126, 38, 154, 78);
+    arrow(126, 46, 154, 132);
+
+    // Row 2: Fusion & Scoring -> Calibration Gate
+    box(338, 16, 156, 56, 'Magnitude Hybrid Score', 'RRF + raw cos + IDF + BM25', 'var(--chart-1)');
+    svg.appendChild(el('text', { x: 416, y: 61, 'text-anchor': 'middle', fill: 'var(--chart-1)', 'font-size': 8.5, 'font-family': 'var(--font-mono)' }, '+ExactDay +NegTwin +Upd(csim)'));
+
+    box(338, 92, 156, 54, 'Raw-Cos Abstention Gate', 'z≥2.10 · Entity/Ver Guards', 'var(--chart-5)');
+    svg.appendChild(el('text', { x: 416, y: 136, 'text-anchor': 'middle', fill: 'var(--muted-foreground)', 'font-size': 8.4, 'font-family': 'var(--font-mono)' }, 'Zero centered-score leakage'));
+
+    arrow(308, 25, 336, 34);
+    arrow(308, 78, 336, 48);
+    arrow(308, 132, 336, 58);
+    arrow(416, 72, 416, 90);
+
+    // Row 3: Post-Abstention & Output vs Fail-Closed Cross-Scope
+    box(522, 16, 150, 56, 'Post-Abstention Rank', 'Cen-PRF + Episodic seq±1', 'var(--chart-2)');
+    svg.appendChild(el('text', { x: 597, y: 61, 'text-anchor': 'middle', fill: 'var(--muted-foreground)', 'font-size': 8.4, 'font-family': 'var(--font-mono)' }, 'Burst/Day Cap + Extractive'));
+
+    box(522, 92, 150, 54, 'Fail-Closed Cross-Scope', 'Private→Private Only', 'var(--chart-3)');
+    svg.appendChild(el('text', { x: 597, y: 136, 'text-anchor': 'middle', fill: 'var(--muted-foreground)', 'font-size': 8.4, 'font-family': 'var(--font-mono)' }, 'Sealed on public_repo/pers'));
+
+    arrow(494, 108, 520, 48);
+    arrow(494, 124, 520, 120);
+
+    // Bottom Output Strip
+    box(8, 174, 664, 46, 'Budgeted MCP Response · 202.2 Mean Held-Out Tokens · 11.2 ms Eff · 0 Leaks', 'state[] + hits[] (extractive snippets, conditional date, lineage) + cross_scope_related[] + next_cursor', 'var(--success)');
+    arrow(597, 72, 597, 172);
+    arrow(597, 146, 597, 172);
+  }
+
+  // ---- FIGURE 3: PAIRED SONNET QA ----
+  var qaData = [
+    { label: 'LoCoMo QA', sub: '16 Q · Real Dates', v25: 43.8, r3a: 50.0, optA: 62.5, optB: 56.2, f25: '7/16', fa: '8/16', fq: '10/16', fq2: '9/16', detail: 'Option A core: 10/16 (8.7ms med, $0.0729) · Option B: 9/16 (9.6ms, $0.0726)' },
+    { label: 'LongMemEval-S', sub: '12 Q · 2/cat', v25: 50.0, r3a: 66.7, optA: 66.7, optB: 66.7, f25: '6/12', fa: '8/12', fq: '8/12', fq2: '8/12', detail: 'Payload cut 350.7→304.2t (-13.3%) · Option B newly flipped 1c0ddc50 True' },
+    { label: 'World 4 MCP', sub: '6 Tasks · 0 Leaks', v25: 100.0, r3a: 100.0, optA: 100.0, optB: 100.0, f25: '6/6', fa: '6/6', fq: '6/6', fq2: '6/6', detail: 'Option A p50=67.7ms vs Option B 114.8ms · 0 leaks · 0 hijacks' },
+    { label: 'Combined Total', sub: '34 Paired Trials', v25: 55.9, r3a: 64.7, optA: 70.6, optB: 67.6, f25: '19/34', fa: '22/34', fq: '24/34', fq2: '23/34', detail: 'Option A core leads accuracy (24/34 = 70.6%); Option B lowest spend ($0.5266)' }
+  ];
+
+  function drawQA() {
+    var svg = document.getElementById('svg-qa');
+    var tip = document.getElementById('tip-qa');
+    var wrap = svg.parentElement;
+    svg.innerHTML = '';
+    var left = 42, right = 660, top = 18, bottom = 160;
+    var h = bottom - top;
+    var scaleY = function(v) { return bottom - (v / 100) * h; };
+
+    [0, 25, 50, 75, 100].forEach(function(t) {
+      var y = scaleY(t);
+      svg.appendChild(el('line', { x1: left, y1: y, x2: right, y2: y, stroke: 'var(--border)', 'stroke-width': 1, 'stroke-dasharray': t === 0 ? '' : '2,3' }));
+      svg.appendChild(el('text', { x: left - 6, y: y + 3, 'text-anchor': 'end', fill: 'var(--muted-foreground)', 'font-size': 10, 'font-family': 'var(--font-mono)' }, t + '%'));
+    });
+
+    var slotW = (right - left) / qaData.length;
+    var barW = 24, gap = 5;
+
+    qaData.forEach(function(d, i) {
+      var cx = left + slotW * (i + 0.5);
+      var x1 = cx - (barW * 4 + gap * 3) / 2;
+      var x2 = x1 + barW + gap, x3 = x2 + barW + gap, x4 = x3 + barW + gap;
+      var g = el('g', { class: 'bar-row' });
+
+      var y1 = scaleY(d.v25), y2 = scaleY(d.r3a), y3 = scaleY(d.optA), y4 = scaleY(d.optB);
+      g.appendChild(el('rect', { x: x1, y: y1, width: barW, height: bottom - y1, rx: 3, fill: 'var(--chart-2)' }));
+      g.appendChild(el('rect', { x: x2, y: y2, width: barW, height: bottom - y2, rx: 3, fill: 'var(--chart-4)' }));
+      g.appendChild(el('rect', { x: x3, y: y3, width: barW, height: bottom - y3, rx: 3, fill: 'var(--chart-1)' }));
+      g.appendChild(el('rect', { x: x4, y: y4, width: barW, height: bottom - y4, rx: 3, fill: 'var(--chart-5)' }));
+
+      g.appendChild(el('text', { x: x1 + barW / 2, y: y1 - 5, 'text-anchor': 'middle', fill: 'var(--muted-foreground)', 'font-size': 9, 'font-family': 'var(--font-mono)' }, d.f25));
+      g.appendChild(el('text', { x: x2 + barW / 2, y: y2 - 5, 'text-anchor': 'middle', fill: 'var(--muted-foreground)', 'font-size': 9, 'font-family': 'var(--font-mono)' }, d.fa));
+      g.appendChild(el('text', { x: x3 + barW / 2, y: y3 - 5, 'text-anchor': 'middle', fill: 'var(--foreground)', 'font-size': 9.3, 'font-family': 'var(--font-mono)', 'font-weight': 700 }, d.fq));
+      g.appendChild(el('text', { x: x4 + barW / 2, y: y4 - 5, 'text-anchor': 'middle', fill: 'var(--muted-foreground)', 'font-size': 9, 'font-family': 'var(--font-mono)' }, d.fq2));
+
+      g.appendChild(el('text', { x: cx, y: bottom + 16, 'text-anchor': 'middle', fill: 'var(--foreground)', 'font-size': 11, 'font-weight': 700 }, d.label));
+      g.appendChild(el('text', { x: cx, y: bottom + 30, 'text-anchor': 'middle', fill: 'var(--muted-foreground)', 'font-size': 10 }, d.sub));
+
+      bindTip(tip, wrap, g, '<div class="tooltip-title">' + d.label + '</div><div class="tooltip-mono">v0.2.5: ' + d.f25 + ' (' + d.v25.toFixed(1) + '%)<br>R3a: ' + d.fa + ' (' + d.r3a.toFixed(1) + '%)<br><b>Option A Core: ' + d.fq + ' (' + d.optA.toFixed(1) + '%)</b><br>Option B (Q2): ' + d.fq2 + ' (' + d.optB.toFixed(1) + '%)</div><div style="margin-top:3px;color:var(--muted-foreground)">' + d.detail + '</div>');
+      svg.appendChild(g);
+    });
+  }
+
+  // ---- FIGURE 4: DEV CLIMB ----
+  var devSteps = [
+    { label: 'v0.2.5', sub: 'Live Base', q6: 88.53, lcr: 58.64, syn: 87.5, note: 'Live baseline (01e0911)' },
+    { label: '+U1-U6', sub: 'R3a Core', q6: 89.28, lcr: 59.64, syn: 95.0, note: 'Burst cap + [user] turn + fail-closed cross-scope' },
+    { label: 'v0.2.6', sub: 'R3a Lock', q6: 89.39, lcr: 60.45, syn: 97.5, note: 'Episodic seq±1 + top-1 PRF + multi-date state' },
+    { label: '+Q4/Q2', sub: 'Neg/Upd', q6: 90.06, lcr: 60.45, syn: 97.5, note: 'Passive/adj negation polarity + centered update gate' },
+    { label: '+Q8/Q3', sub: 'Center', q6: 90.26, lcr: 60.90, syn: 100.0, note: 'Zero-copy corpus-mean centering (n≥120) + FTS cos backfill' },
+    { label: 'Option A', sub: 'Ported 0.2.6', q6: 90.30, lcr: 60.95, syn: 100.0, note: 'v0.2.6-Q + R3 OR-stop/platform + R4 exact-day · 12.4ms DEV' },
+    { label: 'Option B', sub: 'R3c Q2', q6: 90.34, lcr: 61.44, syn: 100.0, note: '+Fro-NS partial whitening + masked Pool CSLS · 14.0ms DEV' }
+  ];
+
+  function drawDev() {
+    var svg = document.getElementById('svg-dev');
+    var tip = document.getElementById('tip-dev');
+    var wrap = svg.parentElement;
+    svg.innerHTML = '';
+    var left = 46, right = 652, top = 16, bottom = 176;
+    var minY = 55, maxY = 103;
+    var scaleY = function(v) { return bottom - ((v - minY) / (maxY - minY)) * (bottom - top); };
+    var scaleX = function(i) { return left + (i / (devSteps.length - 1)) * (right - left); };
+
+    [60, 70, 80, 90, 100].forEach(function(t) {
+      var y = scaleY(t);
+      svg.appendChild(el('line', { x1: left, y1: y, x2: right, y2: y, stroke: 'var(--border)', 'stroke-width': 1, 'stroke-dasharray': '2,3' }));
+      svg.appendChild(el('text', { x: left - 6, y: y + 3, 'text-anchor': 'end', fill: 'var(--muted-foreground)', 'font-size': 10, 'font-family': 'var(--font-mono)' }, t));
+    });
+
+    var series = [
+      { key: 'syn', color: 'var(--chart-5)' },
+      { key: 'q6', color: 'var(--chart-1)' },
+      { key: 'lcr', color: 'var(--chart-4)' }
+    ];
+    series.forEach(function(s) {
+      var pts = devSteps.map(function(d, i) { return scaleX(i).toFixed(1) + ',' + scaleY(d[s.key]).toFixed(1); }).join(' ');
+      svg.appendChild(el('polyline', { points: pts, fill: 'none', stroke: s.color, 'stroke-width': 2.2 }));
+    });
+
+    devSteps.forEach(function(d, i) {
+      var x = scaleX(i);
+      var g = el('g', { class: 'bar-row' });
+      g.appendChild(el('line', { x1: x, y1: top, x2: x, y2: bottom, stroke: 'var(--border)', 'stroke-width': 1, opacity: 0.35 }));
+      series.forEach(function(s) {
+        var y = scaleY(d[s.key]);
+        g.appendChild(el('circle', { cx: x, cy: y, r: 4, fill: s.color, stroke: 'var(--card)', 'stroke-width': 1.5 }));
+        if (i === 0 || i === 2 || i === 5 || i === devSteps.length - 1) {
+          var dy = s.key === 'syn' ? -8 : (s.key === 'q6' ? 14 : -8);
+          var anchor = i === 0 ? 'start' : (i === devSteps.length - 1 ? 'end' : 'middle');
+          var dx = i === 0 ? 4 : (i === devSteps.length - 1 ? -4 : 0);
+          g.appendChild(el('text', { x: x + dx, y: y + dy, 'text-anchor': anchor, fill: 'var(--foreground)', 'font-size': 9.2, 'font-family': 'var(--font-mono)', 'font-weight': 600 }, d[s.key].toFixed(1)));
+        }
+      });
+      g.appendChild(el('text', { x: x, y: bottom + 16, 'text-anchor': 'middle', fill: 'var(--foreground)', 'font-size': 10, 'font-weight': 700 }, d.label));
+      g.appendChild(el('text', { x: x, y: bottom + 29, 'text-anchor': 'middle', fill: 'var(--muted-foreground)', 'font-size': 9.1 }, d.sub));
+      g.appendChild(el('rect', { x: x - 40, y: top, width: 80, height: bottom - top, fill: 'transparent' }));
+      bindTip(tip, wrap, g, '<div class="tooltip-title">' + d.label + ' (' + d.sub + ')</div><div class="tooltip-mono">6-Suite Q: <b>' + d.q6.toFixed(2) + '</b><br>LoCoMo Real: <b>' + d.lcr.toFixed(2) + '</b><br>Synth H@1: <b>' + d.syn.toFixed(1) + '%</b></div><div style="margin-top:3px;color:var(--muted-foreground)">' + d.note + '</div>');
+      svg.appendChild(g);
+    });
+  }
+
+  // ---- FIGURE 5: HELD-OUT TOKENS ----
+  var tokData = [
+    { label: 'LongMemEval-S', v25: 382.0, r3a: 338.2, q2: 334.9, v26: 334.4 },
+    { label: 'World 4', v25: 283.1, r3a: 279.5, q2: 288.9, v26: 279.5 },
+    { label: 'LoCoMo', v25: 225.1, r3a: 237.5, q2: 236.1, v26: 239.4 },
+    { label: '6-Suite Mean', v25: 214.7, r3a: 207.1, q2: 203.1, v26: 202.2 },
+    { label: 'DevBench', v25: 179.9, r3a: 171.8, q2: 150.9, v26: 150.9 },
+    { label: 'XERJ', v25: 100.3, r3a: 105.9, q2: 105.9, v26: 106.6 },
+    { label: 'Negation', v25: 117.7, r3a: 109.5, q2: 101.9, v26: 102.4 }
+  ];
+
+  function drawTokens() {
+    var svg = document.getElementById('svg-tokens');
+    var tip = document.getElementById('tip-tokens');
+    var wrap = svg.parentElement;
+    svg.innerHTML = '';
+    var left = 112, right = 590, top = 6, rowH = 29;
+    var scale = function(v) { return left + (v / 400) * (right - left); };
+
+    [0, 100, 200, 300, 400].forEach(function(t) {
+      var x = scale(t);
+      svg.appendChild(el('line', { x1: x, y1: top, x2: x, y2: top + tokData.length * rowH, stroke: 'var(--border)', 'stroke-width': 1, 'stroke-dasharray': t === 0 ? '' : '2,3' }));
+      svg.appendChild(el('text', { x: x, y: top + tokData.length * rowH + 13, 'text-anchor': 'middle', fill: 'var(--muted-foreground)', 'font-size': 9.5, 'font-family': 'var(--font-mono)' }, t + 't'));
+    });
+
+    tokData.forEach(function(d, i) {
+      var y = top + i * rowH;
+      var g = el('g', { class: 'bar-row' });
+      g.appendChild(el('rect', { class: 'row-hl', x: 0, y: y, width: 680, height: rowH - 2, rx: 3, fill: 'var(--foreground)' }));
+      g.appendChild(el('text', { x: left - 8, y: y + 17, 'text-anchor': 'end', fill: 'var(--foreground)', 'font-size': 10.5, 'font-weight': d.label === '6-Suite Mean' ? 700 : 400 }, d.label));
+      g.appendChild(el('rect', { x: left, y: y + 2.5, width: scale(d.v25) - left, height: 5.0, rx: 1.5, fill: 'var(--chart-2)' }));
+      g.appendChild(el('rect', { x: left, y: y + 8.5, width: scale(d.r3a) - left, height: 5.0, rx: 1.5, fill: 'var(--chart-4)' }));
+      g.appendChild(el('rect', { x: left, y: y + 14.5, width: scale(d.q2) - left, height: 5.0, rx: 1.5, fill: 'var(--chart-5)' }));
+      g.appendChild(el('rect', { x: left, y: y + 20.5, width: scale(d.v26) - left, height: 5.6, rx: 1.5, fill: 'var(--chart-1)' }));
+
+      var pct = ((d.v26 - d.v25) / d.v25) * 100;
+      var pStr = (pct > 0 ? '+' : '') + pct.toFixed(1) + '%';
+      var pCol = pct <= 0 ? 'var(--success)' : 'var(--muted-foreground)';
+      g.appendChild(el('text', { x: right + 8, y: y + 17, fill: pCol, 'font-size': 10, 'font-family': 'var(--font-mono)', 'font-weight': 600 }, d.v26.toFixed(0) + 't (' + pStr + ')'));
+
+      bindTip(tip, wrap, g, '<div class="tooltip-title">' + d.label + ' Payload</div><div class="tooltip-mono">v0.2.5: ' + d.v25.toFixed(1) + 't → R3a: ' + d.r3a.toFixed(1) + 't<br>Opt B Q2: ' + d.q2.toFixed(1) + 't → <b>Ported v0.2.6: ' + d.v26.toFixed(1) + 't</b> (' + pStr + ')</div>');
+      svg.appendChild(g);
+    });
+  }
+
+  drawMain();
+  drawArch();
+  drawQA();
+  drawDev();
+  drawTokens();
+
+  var root = document.getElementById('report-root');
+  var fullBtn = document.getElementById('btn-full-paper');
+  var tabBtns = document.querySelectorAll('.tab-btn');
+  var sections = document.querySelectorAll('.section');
+
+  tabBtns.forEach(function(btn) {
+    btn.addEventListener('click', function() {
+      root.classList.remove('full-paper');
+      fullBtn.classList.remove('active');
+      fullBtn.textContent = 'Full Paper';
+      tabBtns.forEach(function(b) {
+        b.classList.remove('active');
+        b.setAttribute('aria-selected', 'false');
+      });
+      sections.forEach(function(s) { s.classList.remove('active'); });
+      btn.classList.add('active');
+      btn.setAttribute('aria-selected', 'true');
+      document.getElementById('sec-' + btn.dataset.tab).classList.add('active');
+    });
+  });
+
+  fullBtn.addEventListener('click', function() {
+    var on = root.classList.toggle('full-paper');
+    fullBtn.classList.toggle('active', on);
+    fullBtn.textContent = on ? 'Tabbed View' : 'Full Paper';
+  });
+})();
+</script>
+</body>
+</html>

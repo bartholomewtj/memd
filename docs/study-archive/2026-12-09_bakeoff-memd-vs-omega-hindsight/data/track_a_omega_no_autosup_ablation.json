@@ -1,0 +1,202 @@
+{
+  "DevBench": {
+    "suite": "DevBench",
+    "quality": 65.0,
+    "r5": 83.33,
+    "r10": 83.33,
+    "hit1": 66.67,
+    "hit5": 100.0,
+    "mrr5": 83.33,
+    "pref5": null,
+    "neg_clean": 10.0,
+    "mean_returned": 4.75,
+    "empty_pct": 0.0,
+    "mean_tokens": 317.9,
+    "median_ms": 37.83,
+    "p95_ms": 67.43,
+    "eff_ms": 49.67,
+    "by_cat": {
+      "cross_type": {
+        "n": 2,
+        "mean_ret": 4.5,
+        "empty_pct": 0.0,
+        "r5": 50.0,
+        "h1": 100.0
+      },
+      "exact": {
+        "n": 2,
+        "mean_ret": 5.0,
+        "empty_pct": 0.0,
+        "r5": 100.0,
+        "h1": 50.0
+      },
+      "negative": {
+        "n": 2,
+        "mean_ret": 4.5,
+        "empty_pct": 0.0,
+        "neg_clean": 10.0
+      },
+      "semantic": {
+        "n": 2,
+        "mean_ret": 5.0,
+        "empty_pct": 0.0,
+        "r5": 100.0,
+        "h1": 50.0
+      }
+    }
+  },
+  "XERJ": {
+    "suite": "XERJ",
+    "quality": 73.722,
+    "r5": 86.67,
+    "r10": 86.67,
+    "hit1": 73.33,
+    "hit5": 86.67,
+    "mrr5": 78.89,
+    "pref5": 50.0,
+    "neg_clean": null,
+    "mean_returned": 3.87,
+    "empty_pct": 0.0,
+    "mean_tokens": 77.5,
+    "median_ms": 17.11,
+    "p95_ms": 28.26,
+    "eff_ms": 21.57,
+    "by_cat": {
+      "distractor": {
+        "n": 4,
+        "mean_ret": 2.5,
+        "empty_pct": 0.0,
+        "r5": 100.0,
+        "h1": 100.0,
+        "pref5": 100.0
+      },
+      "exact": {
+        "n": 10,
+        "mean_ret": 3.5,
+        "empty_pct": 0.0,
+        "r5": 100.0,
+        "h1": 100.0
+      },
+      "paraphrase": {
+        "n": 10,
+        "mean_ret": 4.5,
+        "empty_pct": 0.0,
+        "r5": 80.0,
+        "h1": 70.0
+      },
+      "update": {
+        "n": 6,
+        "mean_ret": 4.33,
+        "empty_pct": 0.0,
+        "r5": 66.7,
+        "h1": 16.7,
+        "pref5": 16.7
+      }
+    }
+  },
+  "Negation": {
+    "suite": "Negation",
+    "quality": 81.375,
+    "r5": 97.5,
+    "r10": 97.5,
+    "hit1": 70.0,
+    "hit5": 97.5,
+    "mrr5": 83.33,
+    "pref5": 75.0,
+    "neg_clean": null,
+    "mean_returned": 3.75,
+    "empty_pct": 0.0,
+    "mean_tokens": 81.9,
+    "median_ms": 17.01,
+    "p95_ms": 27.61,
+    "eff_ms": 21.25,
+    "by_cat": {
+      "explicit-negative": {
+        "n": 10,
+        "mean_ret": 3.6,
+        "empty_pct": 0.0,
+        "r5": 100.0,
+        "h1": 80.0,
+        "pref5": 80.0
+      },
+      "explicit-positive": {
+        "n": 10,
+        "mean_ret": 3.4,
+        "empty_pct": 0.0,
+        "r5": 100.0,
+        "h1": 90.0,
+        "pref5": 100.0
+      },
+      "implicit-negative": {
+        "n": 10,
+        "mean_ret": 4.3,
+        "empty_pct": 0.0,
+        "r5": 90.0,
+        "h1": 10.0,
+        "pref5": 20.0
+      },
+      "implicit-positive": {
+        "n": 10,
+        "mean_ret": 3.7,
+        "empty_pct": 0.0,
+        "r5": 100.0,
+        "h1": 100.0,
+        "pref5": 100.0
+      }
+    }
+  },
+  "LoCoMo": {
+    "suite": "LoCoMo",
+    "quality": 51.804,
+    "r5": 51.94,
+    "r10": 51.94,
+    "hit1": 35.83,
+    "hit5": 59.57,
+    "mrr5": 45.29,
+    "pref5": null,
+    "neg_clean": null,
+    "mean_returned": 4.26,
+    "empty_pct": 0.31,
+    "mean_tokens": 132.0,
+    "median_ms": 27.12,
+    "p95_ms": 73.36,
+    "eff_ms": 45.61,
+    "by_cat": {
+      "adversarial": {
+        "n": 174,
+        "mean_ret": 4.03,
+        "empty_pct": 0.6,
+        "r5": 45.4,
+        "h1": 29.9
+      },
+      "multi-hop": {
+        "n": 141,
+        "mean_ret": 4.23,
+        "empty_pct": 0.7,
+        "r5": 55.1,
+        "h1": 37.6
+      },
+      "open-domain": {
+        "n": 361,
+        "mean_ret": 4.34,
+        "empty_pct": 0.0,
+        "r5": 61.5,
+        "h1": 39.6
+      },
+      "single-hop": {
+        "n": 110,
+        "mean_ret": 4.08,
+        "empty_pct": 0.0,
+        "r5": 27.9,
+        "h1": 30.0
+      },
+      "temporal": {
+        "n": 43,
+        "mean_ret": 4.21,
+        "empty_pct": 2.3,
+        "r5": 21.1,
+        "h1": 12.2
+      }
+    }
+  }
+}

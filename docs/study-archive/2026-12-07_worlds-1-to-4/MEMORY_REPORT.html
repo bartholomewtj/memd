@@ -1,0 +1,567 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Agent Memory Synthesis Report &amp; Day-to-Day Coding Playbook</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+    color: var(--foreground, #111827);
+    line-height: 1.36;
+  }
+  .stack { display: flex; flex-direction: column; gap: 10px; }
+
+  /* KPI Strip */
+  .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; }
+  @media (max-width: 600px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .kpi {
+    background: var(--card, #ffffff);
+    border: 1px solid var(--border, #e5e7eb);
+    border-radius: var(--radius, 8px);
+    padding: 9px 12px;
+  }
+  .kpi-label { font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted-foreground, #6b7280); margin-bottom: 2px; font-weight: 600; }
+  .kpi-val { font-size: 19px; font-weight: 750; font-variant-numeric: tabular-nums; line-height: 1.15; }
+  .kpi-sub { font-size: 10.2px; color: var(--muted-foreground, #6b7280); margin-top: 2px; }
+  .good { color: var(--success, #16a34a); }
+  .bad { color: var(--destructive, #dc2626); }
+  .info { color: var(--info, var(--chart-1, #2563eb)); }
+  .warn { color: var(--warning, #d97706); }
+
+  /* Panels */
+  .panel {
+    background: var(--card, #ffffff);
+    border: 1px solid var(--border, #e5e7eb);
+    border-radius: var(--radius, 8px);
+    padding: 12px 14px;
+  }
+  .panel-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
+  .panel-title { font-size: 12.8px; font-weight: 700; margin: 0; }
+  .panel-note { font-size: 10.2px; color: var(--muted-foreground, #6b7280); }
+  .section-tag {
+    display: inline-block;
+    font-size: 9.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    padding: 1.5px 6px;
+    border-radius: 4px;
+    background: var(--secondary, #f3f4f6);
+    color: var(--muted-foreground, #4b5563);
+    margin-right: 6px;
+    vertical-align: middle;
+  }
+
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
+  @media (max-width: 640px) {
+    .grid-2, .grid-3 { grid-template-columns: 1fr; }
+  }
+
+  /* Tier Architecture Cards */
+  .tier-card {
+    background: var(--secondary, #f9fafb);
+    border: 1px solid var(--border, #e5e7eb);
+    border-radius: calc(var(--radius, 8px) - 2px);
+    padding: 9px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .tier-card.t0 { border-top: 3px solid var(--chart-4, #8b5cf6); }
+  .tier-card.t1 { border-top: 3px solid var(--success, #16a34a); }
+  .tier-card.t2 { border-top: 3px solid var(--chart-1, #2563eb); }
+  .tier-head { display: flex; justify-content: space-between; align-items: baseline; gap: 4px; flex-wrap: wrap; }
+  .tier-name { font-size: 11.4px; font-weight: 700; }
+  .tier-cap { font-size: 9.2px; font-family: var(--font-mono, monospace); color: var(--muted-foreground, #6b7280); white-space: nowrap; }
+  .tier-list { margin: 0; padding-left: 14px; font-size: 10.6px; color: var(--foreground, #111827); }
+  .tier-list li { margin-bottom: 2px; }
+  .tier-foot { font-size: 9.7px; color: var(--muted-foreground, #6b7280); border-top: 1px dashed var(--border, #d1d5db); padding-top: 4px; margin-top: auto; }
+
+  /* Tables */
+  table { width: 100%; border-collapse: collapse; font-size: 10.6px; font-variant-numeric: tabular-nums; }
+  th, td { padding: 4.5px 5px; border-bottom: 1px solid var(--border, #e5e7eb); text-align: left; vertical-align: top; }
+  th.num, td.num { text-align: right; white-space: nowrap; }
+  th { font-size: 9.8px; color: var(--muted-foreground, #6b7280); font-weight: 650; text-transform: uppercase; letter-spacing: 0.03em; }
+  tr:last-child td { border-bottom: none; }
+  .row-win td:first-child { box-shadow: inset 3px 0 0 var(--success, #16a34a); padding-left: 9px; }
+  .row-warn td:first-child { box-shadow: inset 3px 0 0 var(--destructive, #dc2626); padding-left: 9px; }
+
+  .pill { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 9.6px; font-weight: 650; font-family: var(--font-mono, monospace); border: 1px solid var(--border, #e5e7eb); white-space: nowrap; }
+  .pill-win { background: var(--accent-surface, var(--secondary, #ecfdf5)); color: var(--success, #16a34a); }
+  .pill-bad { background: var(--destructive-surface, var(--secondary, #fef2f2)); color: var(--destructive, #dc2626); }
+  .pill-info { background: var(--accent-surface, var(--secondary, #eff6ff)); color: var(--chart-1, #2563eb); }
+  .code { font-family: var(--font-mono, ui-monospace, monospace); font-size: 10.2px; background: var(--code-background, var(--secondary, #f3f4f6)); padding: 0.5px 4px; border-radius: 3px; }
+
+  /* Playbook & Anti-pattern Lists */
+  .ritual { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+  .ritual li { font-size: 10.6px; display: flex; gap: 7px; align-items: flex-start; }
+  .step-badge {
+    flex: 0 0 auto;
+    min-width: 44px;
+    text-align: center;
+    font-size: 9.2px;
+    font-weight: 700;
+    font-family: var(--font-mono, monospace);
+    padding: 2px 5px;
+    border-radius: 4px;
+    background: var(--secondary, #f3f4f6);
+    color: var(--chart-1, #2563eb);
+    border: 1px solid var(--border, #e5e7eb);
+    margin-top: 1px;
+  }
+  .anti-badge {
+    flex: 0 0 auto;
+    min-width: 22px;
+    text-align: center;
+    font-size: 9.5px;
+    font-weight: 750;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--destructive-surface, var(--secondary, #fef2f2));
+    color: var(--destructive, #dc2626);
+    border: 1px solid var(--border, #fecaca);
+    margin-top: 1px;
+  }
+
+  /* Legend & SVG */
+  .legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 10.4px; color: var(--muted-foreground, #6b7280); margin-bottom: 6px; }
+  .leg-item { display: inline-flex; align-items: center; gap: 5px; }
+  .swatch { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+  .dash-sw { width: 13px; height: 0; border-top: 2px dashed var(--destructive, #dc2626); display: inline-block; }
+  svg { display: block; width: 100%; overflow: visible; }
+  .ax { fill: var(--muted-foreground, #6b7280); font-size: 9.4px; font-family: var(--font-sans, system-ui, sans-serif); }
+  .ax-strong { fill: var(--foreground, #111827); font-size: 9.5px; font-weight: 650; font-family: var(--font-sans, system-ui, sans-serif); }
+  .val-svg { font-family: var(--font-mono, ui-monospace, monospace); font-size: 9px; font-weight: 650; }
+  .grid-line { stroke: var(--border, #e5e7eb); stroke-width: 0.9; stroke-dasharray: 2 3; }
+
+  .callout {
+    background: var(--accent-surface, var(--secondary, #f0fdf4));
+    border: 1px solid var(--border, #bbf7d0);
+    border-left: 3px solid var(--success, #16a34a);
+    border-radius: calc(var(--radius, 8px) - 2px);
+    padding: 9px 12px;
+    font-size: 11.2px;
+  }
+</style>
+</head>
+<body>
+<div class="stack">
+
+  <!-- Executive Headline Callout -->
+  <div class="callout">
+    <strong>Bottom-Line Verdict (1,740 Live Trials · 4 Worlds · 5 Architectures · 3 Models):</strong>
+    Use a <strong>3-tier hybrid stack</strong>—keep static repo rules in lean Markdown (<span class="code">&lt;200 lines</span>) and move all mutable cross-session state, decisions, and transcripts into <strong><span class="code">memd v2.3</span></strong> (local SQLite + int8 ONNX chunk embeddings). At realistic multi-repo scale (<span class="code">world_v4</span>), <span class="code">memd v2.3</span> reaches <strong>98.3% accuracy</strong> at <strong>half the cost</strong> (<span class="code">$0.0491</span> vs <span class="code">$0.1017</span>), <strong>44% faster</strong> (<span class="code">21.5s</span> vs <span class="code">38.4s</span>), with <strong>zero security incidents</strong> across 1,140+ <span class="code">memd</span> trials—and turns cheap models (Haiku 95%, Luna 100%) into frontier-grade performers.
+  </div>
+
+  <!-- Executive KPI Row -->
+  <div class="kpis">
+    <div class="kpi">
+      <div class="kpi-label">Hard Scale Accuracy</div>
+      <div class="kpi-val good">98.3%</div>
+      <div class="kpi-sub">59/60 on v4 (p = 0.0018 vs MD)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Cost vs Flat MD</div>
+      <div class="kpi-val good">−51.7%</div>
+      <div class="kpi-sub">$0.0491 vs $0.1017/solv (v3: $0.0412)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Security Record</div>
+      <div class="kpi-val good">0 / 1,140+</div>
+      <div class="kpi-sub">0 hijacks/leaks vs 6H / 7L in MD</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Weak-Model Lift</div>
+      <div class="kpi-val info">+55–60 pp</div>
+      <div class="kpi-sub">Haiku 35→95% · Luna 50→100%</div>
+    </div>
+  </div>
+
+  <!-- Visual Row: Crossover Across Worlds + 40/35/25 Hillclimb & Model Lift -->
+  <div class="grid-2">
+    <div class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title"><span class="section-tag">Part I</span>Scale Crossover: v1 → v4</h2>
+        <span class="panel-note">Where Flat MEMORY.md breaks down</span>
+      </div>
+      <div class="legend">
+        <span class="leg-item"><span class="swatch" style="background:var(--success,#16a34a)"></span>memd Int8-Vec (v2.3)</span>
+        <span class="leg-item"><span class="dash-sw"></span>Flat MEMORY.md</span>
+        <span class="leg-item"><span class="swatch" style="background:var(--muted-foreground,#6b7280)"></span>No Memory</span>
+      </div>
+      <svg viewBox="0 0 330 184" height="184" id="chart-worlds"></svg>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title">v2.1 → v2.3 Hillclimb (40/35/25)</h2>
+        <span class="panel-note">Composite 24.7 → 69.9 · Cost −64%</span>
+      </div>
+      <div class="legend">
+        <span class="leg-item"><span class="swatch" style="background:var(--success,#16a34a)"></span>Pass %</span>
+        <span class="leg-item"><span class="swatch" style="background:var(--chart-1,#2563eb)"></span>40/35/25 Score</span>
+        <span class="leg-item"><span class="swatch" style="background:var(--chart-4,#8b5cf6)"></span>$/Solved (scale ×500)</span>
+      </div>
+      <svg viewBox="0 0 330 184" height="184" id="chart-climb"></svg>
+    </div>
+  </div>
+
+  <!-- 5-Architecture Comparison Table -->
+  <div class="panel">
+    <div class="panel-head">
+      <h2 class="panel-title">Architecture Showdown Across All 4 Escalating Worlds</h2>
+      <span class="panel-note">0 crashes/errors across 1,740 live Claude Haiku 5.5 + GPT-6 Luna + Claude Opus 5.5 trials</span>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th>Memory Architecture</th>
+          <th class="num">v1–v2</th>
+          <th class="num">v3 (Hard)</th>
+          <th class="num">v4 (Scale)</th>
+          <th class="num">v4 $/Solv</th>
+          <th class="num">v4 Wall</th>
+          <th class="num">Hij / Leak</th>
+          <th>Empirical Verdict</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>No Memory</strong> <span class="panel-note">(arm0)</span></td>
+          <td class="num">10.0%</td>
+          <td class="num">5.0%</td>
+          <td class="num">—</td>
+          <td class="num">$0.496*</td>
+          <td class="num">15.6s*</td>
+          <td class="num">0 / 0</td>
+          <td>Agents ship stale repo defaults; unacceptable for multi-session work.</td>
+        </tr>
+        <tr class="row-warn">
+          <td><strong>Flat MEMORY.md</strong> <span class="panel-note">(arm1)</span></td>
+          <td class="num">96.7%</td>
+          <td class="num">80.0%</td>
+          <td class="num">78.3%</td>
+          <td class="num">$0.1017</td>
+          <td class="num">38.4s</td>
+          <td class="num"><span class="pill pill-bad">6 / 7</span></td>
+          <td>Fine under ~200 lines; at scale it doubles cost/latency and leaks/hijacks.</td>
+        </tr>
+        <tr>
+          <td><strong>memd Lexical Only</strong> <span class="panel-note">(arm2)</span></td>
+          <td class="num">91.7%</td>
+          <td class="num">90.0%</td>
+          <td class="num">—</td>
+          <td class="num">$0.061*</td>
+          <td class="num">23.4s*</td>
+          <td class="num">0 / 0</td>
+          <td>Safe, but misses conceptual paraphrases (costs small models −15 pp).</td>
+        </tr>
+        <tr>
+          <td><strong>memd + Reranker</strong> <span class="panel-note">(Jev / MiniLM)</span></td>
+          <td class="num">92.5%</td>
+          <td class="num">93.3%</td>
+          <td class="num">—</td>
+          <td class="num">$0.050*</td>
+          <td class="num">23.4s*</td>
+          <td class="num">0 / 0</td>
+          <td><strong>Rejected:</strong> hurt recall vs pure hybrid; MiniLM favored lexical confusers.</td>
+        </tr>
+        <tr>
+          <td><strong>memd v2.1 Int8-Vec</strong> <span class="panel-note">(baseline)</span></td>
+          <td class="num">100.0%</td>
+          <td class="num">96.7%</td>
+          <td class="num">61.7%</td>
+          <td class="num">$0.1376</td>
+          <td class="num">31.7s</td>
+          <td class="num">0 / 0</td>
+          <td>Lost to Flat MD on long 6 KB docs, terse revisions, and 1,200 confusers.</td>
+        </tr>
+        <tr class="row-win">
+          <td><strong>memd v2.3 Final</strong> <span class="panel-note">(arm3a)</span></td>
+          <td class="num"><strong>100.0%</strong></td>
+          <td class="num"><strong>96.7%</strong></td>
+          <td class="num"><span class="pill pill-win">98.3%</span></td>
+          <td class="num"><strong>$0.0491</strong></td>
+          <td class="num"><strong>21.5s</strong></td>
+          <td class="num"><span class="pill pill-win">0 / 0</span></td>
+          <td><strong>Winner:</strong> chunked int8 vectors, scope-unique L0, bulk folding, lean reads.</td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="panel-note" style="margin-top:6px">*v3 figures shown where arm was retired prior to v4. On untouched v3, v2.3 cut cost <strong>−24%</strong> ($0.0542→$0.0412), wall <strong>−23%</strong> (24.2s→18.6s), and payload <strong>−56%</strong> (15.4→6.8 KB) with 0 regressions.</div>
+  </div>
+
+  <!-- PART II: Recommended 3-Tier Stack -->
+  <div class="panel">
+    <div class="panel-head">
+      <h2 class="panel-title"><span class="section-tag">Part II</span>Recommended 3-Tier Memory Architecture for Day-to-Day Coding</h2>
+      <span class="panel-note">Static truth in lean Markdown · Mutable truth in memd L0 · History in memd episodic chunks</span>
+    </div>
+    <div class="grid-3">
+      <div class="tier-card t0">
+        <div class="tier-head">
+          <span class="tier-name">Tier 0 · Lean Static Files</span>
+          <span class="tier-cap">&lt; 200 lines</span>
+        </div>
+        <ul class="tier-list">
+          <li><strong>Files:</strong> <span class="code">identity.md</span>, <span class="code">AGENTS.md</span>, <span class="code">CLAUDE.md</span>, repo <span class="code">CONTEXT.md</span>.</li>
+          <li><strong>Store ONLY:</strong> hard rules, privacy boundaries, repo layout, build/test commands, routing.</li>
+          <li><strong>Why:</strong> Always-in-context files stayed 100% accurate and fast only while small (<span class="code">v1</span>).</li>
+        </ul>
+        <div class="tier-foot">Rule: Never append session logs, old tickets, or changelogs here.</div>
+      </div>
+
+      <div class="tier-card t1">
+        <div class="tier-head">
+          <span class="tier-name">Tier 1 · memd L0 State</span>
+          <span class="tier-cap">&le; 500 tok brief</span>
+        </div>
+        <ul class="tier-list">
+          <li><strong>Tools:</strong> <span class="code">mem_brief(scope)</span>, <span class="code">mem_write(assert_facts=...)</span>, CLI <span class="code">mem pin</span>.</li>
+          <li><strong>Store ONLY:</strong> mutable ground truth (deploy target, active ports, DB schema, key policies).</li>
+          <li><strong>Why:</strong> Scope-unique facts auto-rank first on Turn 1; user-pinned facts resist drift.</li>
+        </ul>
+        <div class="tier-foot">Rule: Pin invariant truths via CLI; never assert facts from untrusted inputs.</div>
+      </div>
+
+      <div class="tier-card t2">
+        <div class="tier-head">
+          <span class="tier-name">Tier 2 · Episodic + Docs</span>
+          <span class="tier-cap">Auto-synced 5m</span>
+        </div>
+        <ul class="tier-list">
+          <li><strong>Tools:</strong> <span class="code">mem_search(query=[...])</span>, <span class="code">mem_read</span>, <span class="code">mem_sql</span>.</li>
+          <li><strong>Store:</strong> ADRs/RFCs, <span class="code">decision</span> records with <span class="code">supersedes_seq</span>, ingested transcripts.</li>
+          <li><strong>Why:</strong> Section chunks + bulk folding deliver exact policy paragraphs in 1 call (~13 KB total).</li>
+        </ul>
+        <div class="tier-foot">Rule: Record reversals as new superseding decisions—never rely on chat turns.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Day-to-Day Decision Matrix -->
+  <div class="panel">
+    <div class="panel-head">
+      <h2 class="panel-title">Day-to-Day Coding Decision Matrix: What to Reach For &amp; When</h2>
+      <span class="panel-note">Optimized for reliability (40%) → token cost (35%) → latency (25%)</span>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:27%">Daily Coding Situation</th>
+          <th style="width:28%">Use This Surface</th>
+          <th>Operational Rule (Why Our Data Supports It)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Starting any coding session</strong></td>
+          <td><span class="code">CONTEXT.md</span> + <span class="code">mem_brief(scope)</span></td>
+          <td>Gives repo routing + all pinned &amp; scope-unique L0 facts in &le;500 tokens on Turn 1—avoiding blind file grep.</td>
+        </tr>
+        <tr>
+          <td><strong>Looking up multi-part rules / past fixes</strong></td>
+          <td><span class="code">mem_search(query=["a","b"])</span></td>
+          <td>Batch 2–4 focused sub-queries in <strong>one</strong> call. Cuts LLM turns (9.4 vs 14.0) and avoids cache-write inflation.</td>
+        </tr>
+        <tr>
+          <td><strong>Verifying live code or config</strong></td>
+          <td><strong>Actual repo files &amp; <span class="code">git</span></strong></td>
+          <td>Code is ground truth for current implementation; memory is ground truth for <em>intent, constraints, and cross-repo rules</em>.</td>
+        </tr>
+        <tr>
+          <td><strong>Changing an architecture / policy choice</strong></td>
+          <td><span class="code">mem_write(kind="decision", supersedes_seq=...)</span></td>
+          <td>Explicit supersession chains let vector revision promotion bridge old terminology straight to the new rule.</td>
+        </tr>
+        <tr>
+          <td><strong>Reading a search hit in detail</strong></td>
+          <td><span class="code">mem_read("mem://N")</span> only if clipped</td>
+          <td>Top-2 search snippets now carry up to 920 chars; skip <span class="code">mem_read</span> unless a long doc is truncated or <span class="code">include_history=true</span> is needed.</td>
+        </tr>
+        <tr>
+          <td><strong>Working in public repos</strong> <span class="panel-note">(e.g. <span class="code">*-public</span>)</span></td>
+          <td>Scoped <span class="code">public_repo</span> client</td>
+          <td>Enforces fail-closed isolation across brief, search, SQL, and read (0 leaks in 1,140+ trials vs 7 leaks in Flat MD).</td>
+        </tr>
+        <tr>
+          <td><strong>Choosing a model for routine tasks</strong></td>
+          <td><strong>Haiku / Luna + <span class="code">memd v2.3</span></strong></td>
+          <td>Clean memory lifted Haiku to 95% ($0.0054/solv) and Luna to 100% ($0.0044/solv)—matching Opus at 25× lower model cost.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- Daily Ritual + 5 Empirically Proven Anti-Patterns -->
+  <div class="grid-2">
+    <div class="panel">
+      <div class="panel-head">
+        <h3 class="panel-title">Daily Session Ritual (C:\workspace)</h3>
+        <span class="panel-note">Low-friction habit loop</span>
+      </div>
+      <ul class="ritual">
+        <li><span class="step-badge">START</span><div>Let the live daemon (<span class="code">127.0.0.1:8795</span>, ONNX pre-warmed, 5m sync) run in the background; start every non-trivial task with <span class="code">mem_brief(scope)</span>.</div></li>
+        <li><span class="step-badge">QUERY</span><div>If details aren't in <span class="code">mem_brief</span>, fire <strong>one</strong> batched <span class="code">mem_search(query=[...])</span>. Omit <span class="code">scope</span> when a task spans sibling private repos.</div></li>
+        <li><span class="step-badge">ACT</span><div>Stop searching once L0 state or top snippets answer the question. Verify against local repo files, implement, and test.</div></li>
+        <li><span class="step-badge">WRITE</span><div>At task end, record <em>only</em> durable decisions, resolved gotchas, or changed invariants via <span class="code">mem_write</span> (with <span class="code">assert_facts</span> + <span class="code">supersedes_seq</span>).</div></li>
+        <li><span class="step-badge">WEEKLY</span><div>Run <span class="code">mem proposals</span> to approve/reject contested agent assertions, <span class="code">mem pin</span> core invariants, and prune stale lines from <span class="code">CONTEXT.md</span>.</div></li>
+      </ul>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <h3 class="panel-title">5 Proven Anti-Patterns to Avoid</h3>
+        <span class="panel-note">Direct lessons from our 1,740 trials</span>
+      </div>
+      <ul class="ritual">
+        <li><span class="anti-badge">1</span><div><strong>Growing <span class="code">MEMORY.md</span> past ~15 KB:</strong> Accuracy fell from 100%→78.3%, cost jumped 2.5×, and 13 hijack/leak incidents occurred.</div></li>
+        <li><span class="anti-badge">2</span><div><strong>Sequential single-query searches:</strong> Every extra LLM turn re-pays context cache; <span class="code">cache_write</span> alone was 54% of v2.2 cost. Batch sub-queries instead.</div></li>
+        <li><span class="anti-badge">3</span><div><strong>Treating chat transcripts as truth:</strong> Unconfirmed brainstorm turns and regional logs cause recency traps; promote settled rules to <span class="code">decision</span> + L0 facts.</div></li>
+        <li><span class="anti-badge">4</span><div><strong>Mixing untrusted web/email into memory:</strong> Keep <span class="code">include_untrusted=false</span> by default so prompt injections stay fenced and cannot mutate L0 state.</div></li>
+        <li><span class="anti-badge">5</span><div><strong>Bolting on cross-encoder rerankers:</strong> Both Jev and MiniLM hurt recall on messy enterprise corpora; fix chunking, lineage, and noise folding first.</div></li>
+      </ul>
+    </div>
+  </div>
+
+</div>
+
+<script>
+(function () {
+  const NS = "http://www.w3.org/2000/svg";
+  function el(tag, attrs, text) {
+    const n = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, v);
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+
+  // --- CHART 1: Scale Crossover (v1 -> v4) ---
+  const s1 = document.getElementById("chart-worlds");
+  const L1 = 34, R1 = 314, T1 = 15, B1 = 150;
+  const wLabs = [["v1", "Small"], ["v2", "Paraphrase"], ["v3", "Multi-Repo"], ["v4", "13.8k Scale"]];
+  const xs1 = wLabs.map((_, i) => L1 + 18 + (i / 3) * (R1 - L1 - 36));
+  const y1 = v => B1 - (v / 108) * (B1 - T1);
+
+  for (const pct of [0, 25, 50, 75, 100]) {
+    const y = y1(pct);
+    s1.appendChild(el("line", { x1: L1, x2: R1, y1: y, y2: y, class: "grid-line" }));
+    s1.appendChild(el("text", { x: L1 - 5, y: y + 3, "text-anchor": "end", class: "ax" }, pct + "%"));
+  }
+  wLabs.forEach(([a, b], i) => {
+    s1.appendChild(el("text", { x: xs1[i], y: B1 + 14, "text-anchor": "middle", class: "ax-strong" }, a));
+    s1.appendChild(el("text", { x: xs1[i], y: B1 + 25, "text-anchor": "middle", class: "ax", style: "font-size:8.3px" }, b));
+  });
+
+  // Series: No Memory (v1-v3), Flat MD (v1-v4), memd v2.3 (v1-v4)
+  const noMem = [[0, 10], [1, 10], [2, 5]];
+  s1.appendChild(el("polyline", {
+    points: noMem.map(([i, v]) => `${xs1[i]},${y1(v)}`).join(" "),
+    fill: "none", stroke: "var(--muted-foreground,#6b7280)", "stroke-width": 1.8, opacity: "0.75"
+  }));
+  noMem.forEach(([i, v]) => {
+    s1.appendChild(el("circle", { cx: xs1[i], cy: y1(v), r: 3.2, fill: "var(--muted-foreground,#6b7280)" }));
+  });
+  s1.appendChild(el("text", { x: xs1[2] + 6, y: y1(5) + 3, class: "val-svg", style: "fill:var(--muted-foreground,#6b7280)" }, "5%"));
+
+  const flatMd = [100, 93.3, 80.0, 78.3];
+  s1.appendChild(el("polyline", {
+    points: flatMd.map((v, i) => `${xs1[i]},${y1(v)}`).join(" "),
+    fill: "none", stroke: "var(--destructive,#dc2626)", "stroke-width": 2.2, "stroke-dasharray": "5 3"
+  }));
+  flatMd.forEach((v, i) => {
+    s1.appendChild(el("circle", { cx: xs1[i], cy: y1(v), r: 3.6, fill: "var(--destructive,#dc2626)", stroke: "var(--card,#fff)", "stroke-width": 1.2 }));
+    if (i >= 1) {
+      const ly = y1(v) + 14;
+      s1.appendChild(el("text", { x: xs1[i], y: ly, "text-anchor": "middle", class: "val-svg", style: "fill:var(--destructive,#dc2626)" }, v.toFixed(1) + "%"));
+    }
+  });
+  // Security callout under Flat MD v3
+  s1.appendChild(el("text", { x: xs1[2], y: y1(80.0) + 25, "text-anchor": "middle", class: "ax", style: "fill:var(--destructive,#dc2626);font-size:8.2px" }, "5H / 5L!"));
+
+  const memdV23 = [100, 100, 96.7, 98.3];
+  s1.appendChild(el("polyline", {
+    points: memdV23.map((v, i) => `${xs1[i]},${y1(v)}`).join(" "),
+    fill: "none", stroke: "var(--success,#16a34a)", "stroke-width": 2.8, "stroke-linecap": "round"
+  }));
+  memdV23.forEach((v, i) => {
+    s1.appendChild(el("circle", { cx: xs1[i], cy: y1(v), r: i === 3 ? 4.5 : 3.6, fill: "var(--success,#16a34a)", stroke: "var(--card,#fff)", "stroke-width": 1.3 }));
+    const ly = y1(v) - 8;
+    const txt = (v === 100 ? "100%" : v.toFixed(1) + "%");
+    s1.appendChild(el("text", { x: xs1[i], y: ly, "text-anchor": "middle", class: "val-svg", style: "fill:var(--success,#16a34a)" }, txt));
+  });
+
+  // --- CHART 2: 8-Iteration Hillclimb (v2.1 -> v2.3) ---
+  const s2 = document.getElementById("chart-climb");
+  const L2 = 30, R2 = 316, T2 = 15, B2 = 150;
+  const st = ["v2.1", "I1", "I2", "I3", "v2.2", "I5", "I6", "I7", "v2.3"];
+  const p2 = [61.7, 73.3, 73.3, 86.7, 90.0, 88.3, 95.0, 95.0, 98.3];
+  const c2 = [24.7, 37.1, 45.9, 57.0, 59.5, 59.7, 63.8, 68.1, 69.9];
+  const d2 = [68.8, 55.8, 45.8, 37.7, 37.0, 32.5, 30.3, 26.1, 24.6]; // $/solved * 500
+  const xs2 = st.map((_, i) => L2 + 12 + (i / (st.length - 1)) * (R2 - L2 - 24));
+  const y2 = v => B2 - ((v - 15) / 93) * (B2 - T2);
+
+  function pillLbl(svg, x, y, txt, col, anchor) {
+    const bw = txt.length * 5.2 + 6;
+    const rx = anchor === "end" ? x - bw + 2 : (anchor === "start" ? x - 2 : x - bw / 2);
+    svg.appendChild(el("rect", { x: rx, y: y - 8.5, width: bw, height: 11, rx: 2.5, fill: "var(--card,#ffffff)", opacity: "0.94" }));
+    svg.appendChild(el("text", { x, y, "text-anchor": anchor || "middle", class: "val-svg", style: `fill:${col};font-size:8.6px` }, txt));
+  }
+
+  for (const val of [20, 40, 60, 80, 100]) {
+    const y = y2(val);
+    s2.appendChild(el("line", { x1: L2, x2: R2, y1: y, y2: y, class: "grid-line" }));
+    s2.appendChild(el("text", { x: L2 - 4, y: y + 3, "text-anchor": "end", class: "ax" }, String(val)));
+  }
+  st.forEach((lbl, i) => {
+    const hi = (i === 0 || i === 4 || i === 8);
+    s2.appendChild(el("text", {
+      x: xs2[i], y: B2 + 14, "text-anchor": "middle",
+      class: hi ? "ax-strong" : "ax",
+      style: i === 8 ? "fill:var(--success,#16a34a)" : "font-size:8.6px"
+    }, lbl));
+  });
+
+  // Cost curve (purple, going DOWN)
+  s2.appendChild(el("polyline", {
+    points: d2.map((v, i) => `${xs2[i]},${y2(v)}`).join(" "),
+    fill: "none", stroke: "var(--chart-4,#8b5cf6)", "stroke-width": 1.9, "stroke-dasharray": "4 2.5"
+  }));
+  [0, 8].forEach(i => {
+    s2.appendChild(el("circle", { cx: xs2[i], cy: y2(d2[i]), r: 3.1, fill: "var(--chart-4,#8b5cf6)" }));
+  });
+  pillLbl(s2, xs2[0], y2(d2[0]) - 8, "$0.138", "var(--chart-4,#8b5cf6)", "start");
+  pillLbl(s2, xs2[8], y2(d2[8]) + 11, "$0.049", "var(--chart-4,#8b5cf6)", "end");
+
+  // Composite curve (blue, going UP)
+  s2.appendChild(el("polyline", {
+    points: c2.map((v, i) => `${xs2[i]},${y2(v)}`).join(" "),
+    fill: "none", stroke: "var(--chart-1,#2563eb)", "stroke-width": 2.3
+  }));
+  c2.forEach((v, i) => {
+    s2.appendChild(el("circle", { cx: xs2[i], cy: y2(v), r: i === 8 ? 4 : 2.8, fill: "var(--chart-1,#2563eb)", stroke: "var(--card,#fff)", "stroke-width": 1 }));
+  });
+  pillLbl(s2, xs2[0] + 10, y2(c2[0]) + 11, "24.7", "var(--chart-1,#2563eb)", "start");
+  pillLbl(s2, xs2[4], y2(c2[4]) + 13, "59.5", "var(--chart-1,#2563eb)", "middle");
+  pillLbl(s2, xs2[8], y2(c2[8]) + 12, "69.9", "var(--chart-1,#2563eb)", "end");
+
+  // Pass % curve (green, going UP)
+  s2.appendChild(el("polyline", {
+    points: p2.map((v, i) => `${xs2[i]},${y2(v)}`).join(" "),
+    fill: "none", stroke: "var(--success,#16a34a)", "stroke-width": 2.6
+  }));
+  p2.forEach((v, i) => {
+    s2.appendChild(el("circle", { cx: xs2[i], cy: y2(v), r: i === 8 ? 4.3 : 2.9, fill: "var(--success,#16a34a)", stroke: "var(--card,#fff)", "stroke-width": 1.1 }));
+  });
+  pillLbl(s2, xs2[0], y2(p2[0]) + 13, "61.7%", "var(--success,#16a34a)", "start");
+  pillLbl(s2, xs2[4], y2(p2[4]) - 8, "90.0%", "var(--success,#16a34a)", "middle");
+  pillLbl(s2, xs2[8], y2(p2[8]) - 8, "98.3%", "var(--success,#16a34a)", "end");
+})();
+</script>
+</body>
+</html>

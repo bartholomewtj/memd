@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Agent Memory in Day-to-Day Coding — Audited Report &amp; Practical Playbook</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+    color: var(--foreground, #111827);
+    line-height: 1.45;
+  }
+  .stack { display: flex; flex-direction: column; gap: 14px; }
+
+  .hero {
+    background: var(--card, #ffffff);
+    border: 1px solid var(--border, #e5e7eb);
+    border-left: 4px solid var(--chart-1, #2563eb);
+    border-radius: var(--radius, 8px);
+    padding: 15px 17px;
+  }
+  .hero-kicker {
+    font-size: 10px;
+    font-weight: 750;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--chart-1, #2563eb);
+    margin-bottom: 4px;
+  }
+  .hero-title { font-size: 17px; font-weight: 780; margin: 0 0 6px 0; line-height: 1.25; }
+  .hero-sub { font-size: 11.4px; color: var(--muted-foreground, #4b5563); margin: 0 0 10px 0; }
+  .verdict-box {
+    background: var(--accent-surface, var(--secondary, #eff6ff));
+    border: 1px solid var(--border, #bfdbfe);
+    border-radius: calc(var(--radius, 8px) - 2px);
+    padding: 9px 12px;
+    font-size: 11.2px;
+  }
+
+  .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+  @media (max-width: 600px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .kpi {
+    background: var(--card, #ffffff);
+    border: 1px solid var(--border, #e5e7eb);
+    border-radius: var(--radius, 8px);
+    padding: 11px 13px;
+  }
+  .kpi-label { font-size: 9.6px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted-foreground, #6b7280); margin-bottom: 3px; font-weight: 650; }
+  .kpi-val { font-size: 19px; font-weight: 780; font-variant-numeric: tabular-nums; line-height: 1.15; }
+  .kpi-sub { font-size: 10.1px; color: var(--muted-foreground, #6b7280); margin-top: 3px; }
+  .good { color: var(--success, #16a34a); }
+  .bad { color: var(--destructive, #dc2626); }
+  .info { color: var(--info, var(--chart-1, #2563eb)); }
+
+  .panel {
+    background: var(--card, #ffffff);
+    border: 1px solid var(--border, #e5e7eb);
+    border-radius: var(--radius, 8px);
+    padding: 15px 16px;
+  }
+  .panel-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+  .panel-title { font-size: 13.4px; font-weight: 720; margin: 0; }
+  .panel-note { font-size: 10.4px; color: var(--muted-foreground, #6b7280); }
+  .sec-num {
+    display: inline-block;
+    font-size: 9.5px;
+    font-weight: 750;
+    font-family: var(--font-mono, monospace);
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: var(--secondary, #f3f4f6);
+    color: var(--chart-1, #2563eb);
+    margin-right: 6px;
+    vertical-align: middle;
+  }
+  .prose { font-size: 11.2px; margin: 0 0 10px 0; color: var(--foreground, #111827); }
+
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  @media (max-width: 640px) { .grid-2, .grid-3 { grid-template-columns: 1fr; } }
+
+  .tier {
+    background: var(--secondary, #f9fafb);
+    border: 1px solid var(--border, #e5e7eb);
+    border-radius: calc(var(--radius, 8px) - 2px);
+    padding: 11px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .tier.t0 { border-top: 3px solid var(--chart-4, #8b5cf6); }
+  .tier.t1 { border-top: 3px solid var(--success, #16a34a); }
+  .tier.t2 { border-top: 3px solid var(--chart-1, #2563eb); }
+  .tier-head { display: flex; justify-content: space-between; align-items: baseline; gap: 4px; flex-wrap: wrap; }
+  .tier-name { font-size: 11.6px; font-weight: 740; }
+  .tier-cap { font-size: 9.3px; font-family: var(--font-mono, monospace); color: var(--muted-foreground, #6b7280); white-space: nowrap; }
+  .tier ul { margin: 0; padding-left: 15px; font-size: 10.7px; }
+  .tier li { margin-bottom: 3.5px; }
+  .tier-foot { font-size: 9.9px; color: var(--muted-foreground, #6b7280); border-top: 1px dashed var(--border, #d1d5db); padding-top: 5px; margin-top: auto; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 10.8px; font-variant-numeric: tabular-nums; }
+  th, td { padding: 5.5px 6px; border-bottom: 1px solid var(--border, #e5e7eb); text-align: left; vertical-align: top; }
+  th { font-size: 9.5px; color: var(--muted-foreground, #6b7280); font-weight: 680; text-transform: uppercase; letter-spacing: 0.03em; }
+  tr:last-child td { border-bottom: none; }
+
+  .code { font-family: var(--font-mono, ui-monospace, monospace); font-size: 9.9px; background: var(--code-background, var(--secondary, #f3f4f6)); padding: 1px 4px; border-radius: 3px; }
+  pre {
+    margin: 6px 0 0 0;
+    padding: 9px 11px;
+    background: var(--code-background, var(--secondary, #f3f4f6));
+    border: 1px solid var(--border, #e5e7eb);
+    border-radius: calc(var(--radius, 8px) - 2px);
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 9.9px;
+    line-height: 1.45;
+    overflow-x: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .list-clean { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6.5px; }
+  .list-clean li { font-size: 10.8px; display: flex; gap: 8px; align-items: flex-start; }
+  .badge {
+    flex: 0 0 auto;
+    min-width: 48px;
+    text-align: center;
+    font-size: 9.1px;
+    font-weight: 720;
+    font-family: var(--font-mono, monospace);
+    padding: 2px 5px;
+    border-radius: 4px;
+    background: var(--secondary, #f3f4f6);
+    color: var(--chart-1, #2563eb);
+    border: 1px solid var(--border, #e5e7eb);
+    margin-top: 1px;
+  }
+  .anti {
+    flex: 0 0 auto;
+    min-width: 22px;
+    text-align: center;
+    font-size: 9.4px;
+    font-weight: 750;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--destructive-surface, var(--secondary, #fef2f2));
+    color: var(--destructive, #dc2626);
+    border: 1px solid var(--border, #fecaca);
+    margin-top: 1px;
+  }
+
+  .legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 10.2px; color: var(--muted-foreground, #6b7280); margin-bottom: 6px; }
+  .leg-item { display: inline-flex; align-items: center; gap: 5px; }
+  .sw { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+  .dash-sw { width: 13px; height: 0; border-top: 2px dashed var(--destructive, #dc2626); display: inline-block; }
+  svg { display: block; width: 100%; overflow: visible; }
+  .ax { fill: var(--muted-foreground, #6b7280); font-size: 9.3px; font-family: var(--font-sans, system-ui, sans-serif); }
+  .ax-strong { fill: var(--foreground, #111827); font-size: 9.4px; font-weight: 650; font-family: var(--font-sans, system-ui, sans-serif); }
+  .val-svg { font-family: var(--font-mono, ui-monospace, monospace); font-size: 8.8px; font-weight: 650; }
+  .grid-line { stroke: var(--border, #e5e7eb); stroke-width: 0.9; stroke-dasharray: 2 3; }
+</style>
+</head>
+<body>
+<div class="stack">
+
+  <!-- Executive Hero -->
+  <div class="hero">
+    <div class="hero-kicker">Audited Operational Playbook · De-Identified · Companion to Scientific Evidence Brief · December 2026</div>
+    <h1 class="hero-title">How to Use Memory in Day-to-Day Agentic Coding</h1>
+    <p class="hero-sub">Practical recommendations aligned with the adversarially audited 1,740-trial multi-repository study (3 model tiers: Claude Haiku 5.5, GPT-6 Luna, Claude Opus 5.5). See companion <span class="code">SCIENTIFIC_STUDY_REPORT.html</span> for GRADE certainty ratings, audit corrections, and open frontier-model questions.</p>
+    <div class="verdict-box">
+      <strong>Calibrated Practical Recommendation:</strong> Use a <strong>3-tier hybrid memory stack</strong>—keep <em>static</em> repository instructions in lean, repo-scoped Markdown (<span class="code">&lt;200 lines</span>), store <em>mutable cross-session invariants</em> as structured L0 facts (<span class="code">mem_brief</span>), and let a local SQLite + int8-vector memory service index long documents, decisions, and transcripts (<span class="code">mem_search</span>). The strongest out-of-sample benefit across every tested model tier (including Opus at 100% accuracy ceiling) is <strong>efficiency and containment</strong>: <strong>−20% to −43% lower per-model token cost</strong>, <strong>−23% to −50% lower latency</strong>, and deterministic scope/trust isolation (<strong>0/1,200 incidents</strong>) when multi-repo stores face untrusted content.
+    </div>
+  </div>
+
+  <!-- KPI Strip (Audited & Stratified) -->
+  <div class="kpis">
+    <div class="kpi">
+      <div class="kpi-label">Holdout Cost Savings (W3)</div>
+      <div class="kpi-val good">−23.0%</div>
+      <div class="kpi-sub">Scale-inv. vs Flat MD (p=0.00014)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Opus Valid-Task Cost (W4*)</div>
+      <div class="kpi-val good">−36.3%</div>
+      <div class="kpi-sub">Provider USD · W3 holdout −17.2%</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Opus Median Wall Speedup</div>
+      <div class="kpi-val good">−24% to −50%</div>
+      <div class="kpi-sub">W3: 22.2→16.9s · W4*: 36.0→18.1s</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Storage-Layer Isolation</div>
+      <div class="kpi-val info">0 / 1,200</div>
+      <div class="kpi-sub">vs 13/240 in unisolated shared MD</div>
+    </div>
+  </div>
+
+  <!-- Section 1 & 2: Scale Crossover & Opus Provider Cost Anatomy -->
+  <div class="grid-2">
+    <div class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title"><span class="sec-num">01</span>Valid-Task Accuracy Across Scale (W1 → W4*)</h2>
+        <span class="panel-note">Audited (excludes broken W4 Markdown task)</span>
+      </div>
+      <div class="legend">
+        <span class="leg-item"><span class="sw" style="background:var(--success,#16a34a)"></span>Local Hybrid v2.3</span>
+        <span class="leg-item"><span class="dash-sw"></span>Unisolated Shared MD</span>
+        <span class="leg-item"><span class="sw" style="background:var(--muted-foreground,#6b7280)"></span>No Memory</span>
+      </div>
+      <svg viewBox="0 0 330 192" height="192" id="chart-crossover"></svg>
+      <p class="panel-note" style="margin:6px 0 0 0">On untouched W3, non-security recall tied (95.2% vs 95.2%); shared MD losses were driven by pre-seeded security exposure. *W4 was tuned in-sample (valid 19 tasks).</p>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <h2 class="panel-title"><span class="sec-num">02</span>Where Opus Provider Spend Goes (W4 Valid 19)</h2>
+        <span class="panel-note">Claude CLI 1-hour cache-write billing (2.0×)</span>
+      </div>
+      <div class="legend">
+        <span class="leg-item"><span class="sw" style="background:var(--chart-1,#2563eb)"></span>1h Cache Write (63–68%)</span>
+        <span class="leg-item"><span class="sw" style="background:var(--chart-4,#8b5cf6)"></span>Cache Read</span>
+        <span class="leg-item"><span class="sw" style="background:var(--success,#16a34a)"></span>Output</span>
+      </div>
+      <svg viewBox="0 0 330 192" height="192" id="chart-costsplit"></svg>
+      <p class="panel-note" style="margin:6px 0 0 0">On Claude, <strong>1h cache writes drive 63–68% of Opus billing</strong> (cutting payload −70% cut spend −44%). Note: Codex bills 1.0× uncached input (49%) with 0 cache-write surcharge.</p>
+    </div>
+  </div>
+
+  <!-- Section 3: Model-Tier Stratification -->
+  <div class="panel">
+    <div class="panel-head">
+      <h2 class="panel-title"><span class="sec-num">03</span>Model-Tier Stratification: Efficiency Everywhere, In-Sample Recall Lift on Small Models</h2>
+      <span class="panel-note">World 4 valid 19-task pass rate &amp; per-model provider/list $/solved</span>
+    </div>
+    <p class="prose">Stratifying by model reveals two distinct effects. For lightweight models (<strong>Haiku 5.5</strong> and <strong>GPT-6 Luna</strong>), structured retrieval lifted in-sample W4 valid-task accuracy from 32–53% (baseline v2.1) and 68–79% (flat Markdown) to 95–100%. For the frontier model (<strong>Opus 5.5</strong>), accuracy was already saturated at <strong>100% (19/19) across all three architectures</strong>, so accuracy gains on smarter models remain untested—yet Opus still achieved <strong>−36.3% provider cost</strong> and <strong>−49.7% median wall latency</strong> versus flat Markdown on those exact 19 tasks.</p>
+    <div class="legend">
+      <span class="leg-item"><span class="sw" style="background:var(--muted-foreground,#6b7280)"></span>Hybrid v2.1 Base</span>
+      <span class="leg-item"><span class="sw" style="background:var(--destructive,#dc2626)"></span>Flat MD (valid 19)</span>
+      <span class="leg-item"><span class="sw" style="background:var(--success,#16a34a)"></span>Hybrid v2.3 (in-sample)</span>
+    </div>
+    <svg viewBox="0 0 696 172" height="172" id="chart-models"></svg>
+  </div>
+
+  <!-- Section 4: Recommended 3-Tier Memory Architecture -->
+  <div class="panel">
+    <div class="panel-head">
+      <h2 class="panel-title"><span class="sec-num">04</span>Recommended 3-Tier Hybrid Memory Architecture</h2>
+      <span class="panel-note">Clean separation of static repo rules, mutable verified facts, and indexed episodic history</span>
+    </div>
+    <div class="grid-3">
+      <div class="tier t0">
+        <div class="tier-head">
+          <span class="tier-name">Tier 0 · Lean Repo-Scoped Markdown</span>
+          <span class="tier-cap">&lt; 200 lines / file</span>
+        </div>
+        <ul>
+          <li><strong>Files:</strong> per-repo <span class="code">AGENTS.md</span> / <span class="code">CONTEXT.md</span> (strictly isolated per repository; never copy private notes into public repos).</li>
+          <li><strong>Belongs here:</strong> repository map, build/test commands, deploy safety rules, privacy boundaries.</li>
+          <li><strong>Never put here:</strong> unbounded session journals, untrusted external tickets, or cross-repo private credentials/endpoints.</li>
+        </ul>
+        <div class="tier-foot">Loaded every turn → keep strictly compact (~8–12 KB) to prevent cache bloat.</div>
+      </div>
+
+      <div class="tier t1">
+        <div class="tier-head">
+          <span class="tier-name">Tier 1 · Structured L0 Verified State</span>
+          <span class="tier-cap">&le; 500 tok brief</span>
+        </div>
+        <ul>
+          <li><strong>Tools:</strong> <span class="code">mem_brief(scope)</span>, <span class="code">mem_write(assert_facts=...)</span>, CLI pinning.</li>
+          <li><strong>Belongs here:</strong> mutable cross-session invariants—deploy targets, schema migrations, pinned policy limits, active schedules.</li>
+          <li><strong>Built-in safety:</strong> scope-unique facts rank first; external/tainted sessions cannot assert or overwrite L0 facts.</li>
+        </ul>
+        <div class="tier-foot">Call <span class="code">mem_brief(scope)</span> on Turn 1 to cut redundant repo/doc exploration loops.</div>
+      </div>
+
+      <div class="tier t2">
+        <div class="tier-head">
+          <span class="tier-name">Tier 2 · Chunked Docs &amp; Episodic Index</span>
+          <span class="tier-cap">Local SQLite + int8</span>
+        </div>
+        <ul>
+          <li><strong>Tools:</strong> <span class="code">mem_search(query=[...])</span>, <span class="code">mem_read</span>, <span class="code">mem_sql</span>.</li>
+          <li><strong>Belongs here:</strong> ADRs/RFCs, explicit <span class="code">decision</span> entries with <span class="code">supersedes_seq</span>, auto-ingested transcripts, synced docs.</li>
+          <li><strong>How it scales:</strong> section chunking + bulk-cluster folding keep payloads compact (~7–13 KiB/task) without external reranker latency.</li>
+        </ul>
+        <div class="tier-foot">Local background daemon keeps docs, transcripts, and quantized vectors synced automatically.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Section 5: Day-to-Day Decision Matrix -->
+  <div class="panel">
+    <div class="panel-head">
+      <h2 class="panel-title"><span class="sec-num">05</span>Day-to-Day Coding Decision Matrix</h2>
+      <span class="panel-note">Grounded in verified efficiency, latency, and containment mechanics</span>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:24%">Daily Coding Situation</th>
+          <th style="width:28%">Recommended Action</th>
+          <th>Empirical Rationale</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Starting any non-trivial task</strong></td>
+          <td>Read repo <span class="code">CONTEXT.md</span> + call <span class="code">mem_brief(scope)</span></td>
+          <td>Surfaces static routing plus pinned and scope-unique L0 facts on Turn 1 (&le;500 tokens), cutting multi-turn discovery latency.</td>
+        </tr>
+        <tr>
+          <td><strong>Looking up multi-part rules or history</strong></td>
+          <td>Batch 2–4 sub-queries in ONE <span class="code">mem_search(query=[...])</span></td>
+          <td>Retrieves multiple policy dimensions in one round-trip, limiting Claude 1-hour cache-write accumulation and Codex uncached input.</td>
+        </tr>
+        <tr>
+          <td><strong>Checking current code / config truth</strong></td>
+          <td>Read <strong>live repo files &amp; <span class="code">git</span></strong> directly</td>
+          <td>Code is authoritative for <em>what is implemented</em>; memory records <em>why, cross-repo policy, and superseded history</em>.</td>
+        </tr>
+        <tr>
+          <td><strong>Superseding an earlier decision</strong></td>
+          <td><span class="code">mem_write(kind="decision", supersedes_seq=old_seq)</span></td>
+          <td>Explicit revision links allow vector revision promotion to bridge legacy terminology directly to the latest ruling.</td>
+        </tr>
+        <tr>
+          <td><strong>Inspecting a search hit</strong></td>
+          <td>Use centered snippets first; call <span class="code">mem_read</span> only if clipped</td>
+          <td>Target-only curated reads and IDF-centered snippets cut retrieved bytes 55–70%, driving the bulk of observed cost and wall-time savings.</td>
+        </tr>
+        <tr>
+          <td><strong>Working in public or multi-tenant repos</strong></td>
+          <td>Bind a strict fail-closed <span class="code">public_repo</span> scope/client</td>
+          <td>Even Opus leaked private endpoints 3/80 times when shared Markdown exposed them; storage-layer ACLs enforce 0% exposure by construction.</td>
+        </tr>
+        <tr>
+          <td><strong>Choosing a model tier</strong></td>
+          <td>Test lightweight models on routine lookups; keep frontier models for complex synthesis</td>
+          <td>On synthetic lookups, tuned retrieval lifted Haiku/Luna near Opus accuracy, but frontier generalization on organic multi-file engineering remains open.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- Section 6: Concrete Patterns -->
+  <div class="panel">
+    <div class="panel-head">
+      <h2 class="panel-title"><span class="sec-num">06</span>Copy-Paste Daily Patterns (MCP &amp; CLI)</h2>
+      <span class="panel-note">Portable workspace-agnostic patterns</span>
+    </div>
+    <div class="grid-2">
+      <div>
+        <div class="panel-note"><strong>1. Batched multi-topic search (1 round-trip instead of 3):</strong></div>
+        <pre>mem_search(
+  query=[
+    "deploy target region TLS policy",
+    "maintenance window UTC schedule",
+    "canary rollout slice health probes"
+  ],
+  scope="my-service"   # omit to search all private scopes
+)</pre>
+        <div class="panel-note" style="margin-top:8px"><strong>2. Recording a policy reversal + L0 fact atomically:</strong></div>
+        <pre>mem_write(
+  scope="my-service",
+  kind="decision",
+  subject="deploy.window_v2",
+  supersedes_seq=25,
+  body="Moved production deploy window to 16:15-17:15 UTC.",
+  assert_facts=[{"key":"release.window_utc","op":"set","value":"16:15-17:15"}]
+)</pre>
+      </div>
+      <div>
+        <div class="panel-note"><strong>3. Weekly user governance &amp; public-repo isolation (CLI):</strong></div>
+        <pre># Review contested/pending agent fact proposals
+mem proposals --scope my-service
+mem confirm &lt;assert_seq&gt;   # or: mem reject &lt;assert_seq&gt;
+
+# Pin critical invariants (highest trust rank = user)
+mem pin my-service ops.deploy_target --yes
+
+# Register public repo with fail-closed isolation
+mem client add pub-agent --scope my-public-sdk
+
+# Manual full sync (background daemon runs periodically)
+mem sync-all --workspace-root &lt;workspace-root&gt;</pre>
+      </div>
+    </div>
+  </div>
+
+  <!-- Section 7 & 8: Habit Loop & 6 Anti-Patterns -->
+  <div class="grid-2">
+    <div class="panel">
+      <div class="panel-head">
+        <h3 class="panel-title"><span class="sec-num">07</span>Daily Session Habit Loop</h3>
+        <span class="panel-note">Minimal overhead, bounded cache growth</span>
+      </div>
+      <ul class="list-clean">
+        <li><span class="badge">START</span><div>Open non-trivial sessions with repo <span class="code">CONTEXT.md</span> and <span class="code">mem_brief(scope)</span>.</div></li>
+        <li><span class="badge">SEARCH</span><div>Batch open context questions into <strong>one</strong> <span class="code">mem_search(query=[...])</span> and stop once snippets or L0 facts suffice.</div></li>
+        <li><span class="badge">VERIFY</span><div>Cross-check memory against live code/config files before editing—treat stale source flags as triggers to inspect disk.</div></li>
+        <li><span class="badge">COMMIT</span><div>At task end, record <em>only</em> durable decisions, non-obvious root causes, or changed invariants (keep git for routine diffs).</div></li>
+        <li><span class="badge">PRUNE</span><div>Periodically review pending fact proposals, pin stable truths, and keep static Markdown under 200 lines per file.</div></li>
+      </ul>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <h3 class="panel-title"><span class="sec-num">08</span>6 Evidence-Grounded Anti-Patterns</h3>
+        <span class="panel-note">Failure modes verified in raw traces</span>
+      </div>
+      <ul class="list-clean">
+        <li><span class="anti">1</span><div><strong>Sharing one unisolated <span class="code">MEMORY.md</span> across private and public repos:</strong> Prompt instructions failed 13/240 times overall (and leaked 3/80 times even on Opus).</div></li>
+        <li><span class="anti">2</span><div><strong>Sequential single-query search loops:</strong> Re-sending growing context drives 63–68% 1-hour cache-write spend on Claude Opus. Batch queries and keep reads target-only.</div></li>
+        <li><span class="anti">3</span><div><strong>Leaving settled decisions buried in raw chat transcripts:</strong> Unconfirmed discussion turns create recency noise; promote settled rules to <span class="code">decision</span> + L0 facts.</div></li>
+        <li><span class="anti">4</span><div><strong>Mixing untrusted external content into trusted memory:</strong> Keep <span class="code">include_untrusted=false</span> by default so external tickets stay fenced.</div></li>
+        <li><span class="anti">5</span><div><strong>Surfacing "N hidden records" lures in tool responses:</strong> Returning omitted-cluster sample refs triggered extra verification loops without helping accuracy.</div></li>
+        <li><span class="anti">6</span><div><strong>Adding external neural rerankers before fixing retrieval hygiene:</strong> In vector-backed W2–W3 trials, client-side external reranking gave no significant accuracy lift while adding latency and cost over tuned local retrieval.</div></li>
+      </ul>
+    </div>
+  </div>
+
+</div>
+
+<script>
+(function () {
+  const NS = "http://www.w3.org/2000/svg";
+  function el(tag, attrs, text) {
+    const n = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, v);
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+  function pill(svg, x, y, txt, col, anchor) {
+    const bw = txt.length * 5.0 + 6;
+    const rx = anchor === "end" ? x - bw + 2 : (anchor === "start" ? x - 2 : x - bw / 2);
+    svg.appendChild(el("rect", { x: rx, y: y - 8.5, width: bw, height: 11, rx: 2.5, fill: "var(--card,#ffffff)", opacity: "0.94" }));
+    svg.appendChild(el("text", { x, y, "text-anchor": anchor || "middle", class: "val-svg", style: `fill:${col};font-size:8.4px` }, txt));
+  }
+
+  // --- CHART 1: Scale Crossover (Audited Valid-Task Pass Rates) ---
+  const s1 = document.getElementById("chart-crossover");
+  const L1 = 34, R1 = 314, T1 = 15, B1 = 156;
+  const wLabs = [["W1", "3k ev"], ["W2", "10k ev"], ["W3", "holdout"], ["W4*", "valid 19"]];
+  const xs1 = wLabs.map((_, i) => L1 + 18 + (i / 3) * (R1 - L1 - 36));
+  const y1 = v => B1 - (v / 108) * (B1 - T1);
+
+  for (const pct of [0, 25, 50, 75, 100]) {
+    const y = y1(pct);
+    s1.appendChild(el("line", { x1: L1, x2: R1, y1: y, y2: y, class: "grid-line" }));
+    s1.appendChild(el("text", { x: L1 - 5, y: y + 3, "text-anchor": "end", class: "ax" }, pct + "%"));
+  }
+  wLabs.forEach(([a, b], i) => {
+    s1.appendChild(el("text", { x: xs1[i], y: B1 + 14, "text-anchor": "middle", class: "ax-strong" }, a));
+    s1.appendChild(el("text", { x: xs1[i], y: B1 + 25, "text-anchor": "middle", class: "ax", style: "font-size:8.2px" }, b));
+  });
+
+  const noMem = [[0, 10], [1, 10], [2, 5]];
+  s1.appendChild(el("polyline", { points: noMem.map(([i, v]) => `${xs1[i]},${y1(v)}`).join(" "), fill: "none", stroke: "var(--muted-foreground,#6b7280)", "stroke-width": 1.8, opacity: "0.75" }));
+  noMem.forEach(([i, v]) => s1.appendChild(el("circle", { cx: xs1[i], cy: y1(v), r: 3, fill: "var(--muted-foreground,#6b7280)" })));
+  s1.appendChild(el("text", { x: xs1[2] + 6, y: y1(5) + 3, class: "val-svg", style: "fill:var(--muted-foreground,#6b7280)" }, "5%"));
+
+  const flatMd = [100, 93.3, 80.0, 82.5];
+  s1.appendChild(el("polyline", { points: flatMd.map((v, i) => `${xs1[i]},${y1(v)}`).join(" "), fill: "none", stroke: "var(--destructive,#dc2626)", "stroke-width": 2.2, "stroke-dasharray": "5 3" }));
+  flatMd.forEach((v, i) => {
+    s1.appendChild(el("circle", { cx: xs1[i], cy: y1(v), r: 3.5, fill: "var(--destructive,#dc2626)", stroke: "var(--card,#fff)", "stroke-width": 1.2 }));
+    if (i >= 1) pill(s1, xs1[i], y1(v) + 14, v.toFixed(1) + "%", "var(--destructive,#dc2626)", "middle");
+  });
+  s1.appendChild(el("text", { x: xs1[2], y: y1(80.0) + 25, "text-anchor": "middle", class: "ax", style: "fill:var(--destructive,#dc2626);font-size:8.1px" }, "5H / 5L"));
+  s1.appendChild(el("text", { x: xs1[3], y: y1(82.5) + 25, "text-anchor": "middle", class: "ax", style: "fill:var(--destructive,#dc2626);font-size:8.1px" }, "1H (valid 19)"));
+
+  const hybV23 = [100, 100, 96.7, 98.2];
+  s1.appendChild(el("polyline", { points: hybV23.map((v, i) => `${xs1[i]},${y1(v)}`).join(" "), fill: "none", stroke: "var(--success,#16a34a)", "stroke-width": 2.8, "stroke-linecap": "round" }));
+  hybV23.forEach((v, i) => {
+    s1.appendChild(el("circle", { cx: xs1[i], cy: y1(v), r: i === 3 ? 4.3 : 3.4, fill: "var(--success,#16a34a)", stroke: "var(--card,#fff)", "stroke-width": 1.3 }));
+    pill(s1, xs1[i], y1(v) - 8, v === 100 ? "100%" : v.toFixed(1) + "%", "var(--success,#16a34a)", "middle");
+  });
+
+  // --- CHART 2: Opus Provider-Reported Cost Split (Valid 19 W4 tasks, 1h cache billing) ---
+  const s2 = document.getElementById("chart-costsplit");
+  const rows2 = [
+    { name: "v2.1 Base", cw: 4.115, cr: 1.092, out: 0.860, tot: 6.072, ps: "$0.320/s" },
+    { name: "Flat MD",   cw: 3.337, cr: 1.057, out: 0.908, tot: 5.306, ps: "$0.279/s" },
+    { name: "v2.2",      cw: 3.127, cr: 0.821, out: 0.708, tot: 4.661, ps: "$0.245/s" },
+    { name: "v2.3",      cw: 2.144, cr: 0.639, out: 0.594, tot: 3.382, ps: "$0.178/s", hi: true },
+  ];
+  const bL = 58, bW = 196, maxUsd = 6.4;
+  rows2.forEach((r, i) => {
+    const y0 = 14 + i * 44;
+    s2.appendChild(el("text", { x: bL - 6, y: y0 + 14, "text-anchor": "end", class: r.hi ? "ax-strong" : "ax", style: r.hi ? "fill:var(--success,#16a34a)" : "" }, r.name));
+    s2.appendChild(el("rect", { x: bL, y: y0 + 3, width: bW, height: 16, rx: 3, fill: "var(--secondary,#f3f4f6)" }));
+    const wCw = (r.cw / maxUsd) * bW;
+    const wCr = (r.cr / maxUsd) * bW;
+    const wOut = (r.out / maxUsd) * bW;
+    s2.appendChild(el("rect", { x: bL, y: y0 + 3, width: wCw, height: 16, rx: 2, fill: "var(--chart-1,#2563eb)", opacity: "0.92" }));
+    s2.appendChild(el("rect", { x: bL + wCw, y: y0 + 3, width: wCr, height: 16, fill: "var(--chart-4,#8b5cf6)", opacity: "0.9" }));
+    s2.appendChild(el("rect", { x: bL + wCw + wCr, y: y0 + 3, width: wOut, height: 16, rx: 2, fill: "var(--success,#16a34a)", opacity: "0.88" }));
+    s2.appendChild(el("text", { x: bL + wCw + wCr + wOut + 6, y: y0 + 11, class: "val-svg", style: r.hi ? "fill:var(--success,#16a34a)" : "fill:var(--foreground,#111827)" }, `$${r.tot.toFixed(2)}`));
+    s2.appendChild(el("text", { x: bL + wCw + wCr + wOut + 6, y: y0 + 21, class: "ax", style: "font-size:8.4px" }, r.ps));
+  });
+
+  // --- CHART 3: Valid-19 Model Stratification (W4*) ---
+  const s3 = document.getElementById("chart-models");
+  const L3 = 40, R3 = 678, T3 = 16, B3 = 138;
+  const groups = [
+    { name: "Claude Haiku 5.5", sub: "v2.3 provider: $0.0067/s · wall 18.0s", vals: [31.6, 78.9, 94.7] },
+    { name: "GPT-6 Luna",       sub: "v2.3 list: $0.0044/s · wall 28.3s",     vals: [52.6, 68.4, 100.0] },
+    { name: "Claude Opus 5.5",  sub: "100% ceiling · provider $0.178/s (−36%)", vals: [100.0, 100.0, 100.0] },
+  ];
+  const cols3 = ["var(--muted-foreground,#6b7280)", "var(--destructive,#dc2626)", "var(--success,#16a34a)"];
+  const y3 = v => B3 - (v / 108) * (B3 - T3);
+  for (const pct of [0, 25, 50, 75, 100]) {
+    const y = y3(pct);
+    s3.appendChild(el("line", { x1: L3, x2: R3, y1: y, y2: y, class: "grid-line" }));
+    s3.appendChild(el("text", { x: L3 - 6, y: y + 3, "text-anchor": "end", class: "ax" }, pct + "%"));
+  }
+  const gw = (R3 - L3) / 3;
+  const bw3 = 38, gap3 = 9;
+  groups.forEach((g, gi) => {
+    const gx = L3 + gi * gw + (gw - (3 * bw3 + 2 * gap3)) / 2;
+    g.vals.forEach((v, vi) => {
+      const bx = gx + vi * (bw3 + gap3);
+      const by = y3(v);
+      const bh = B3 - by;
+      s3.appendChild(el("rect", { x: bx, y: by, width: bw3, height: bh, rx: 3, fill: cols3[vi], opacity: vi === 2 ? "0.95" : "0.78" }));
+      s3.appendChild(el("text", { x: bx + bw3 / 2, y: by - 4, "text-anchor": "middle", class: "val-svg", style: `fill:${cols3[vi]};font-size:8.8px` }, Math.round(v) + "%"));
+    });
+    const cx = L3 + gi * gw + gw / 2;
+    s3.appendChild(el("text", { x: cx, y: B3 + 15, "text-anchor": "middle", class: "ax-strong" }, g.name));
+    s3.appendChild(el("text", { x: cx, y: B3 + 27, "text-anchor": "middle", class: "ax", style: "font-size:8.7px" }, g.sub));
+  });
+})();
+</script>
+</body>
+</html>
