@@ -35,6 +35,7 @@ from memd.db import Database, ProcessLock, init_db, utc_now_iso, write_run_info
 from memd.ingest.claude_code import ingest_claude_dir
 from memd.ingest.codex import ingest_codex_dir
 from memd.ingest.t3 import ingest_t3_dir
+from memd.reranker import OnnxCrossEncoderReranker, Reranker
 from memd.search import read_event_window, search_memory
 from memd.sqltool import SqlSandbox
 from memd.state import (
@@ -100,6 +101,7 @@ class MemdRuntime:
         *,
         db: Database | None = None,
         vector_index: VectorIndex | None = None,
+        reranker: Reranker | None = None,
         shutdown_callback: Any | None = None,
     ) -> None:
         self.config = config
@@ -120,14 +122,14 @@ class MemdRuntime:
 
         self.sandbox = SqlSandbox(self.db)
 
+        models_dir = (
+            Path(os.environ["MEMD_MODELS_DIR"])
+            if os.environ.get("MEMD_MODELS_DIR")
+            else (config.home / "models")
+        )
         if vector_index is not None:
             self.vector_index: VectorIndex | None = vector_index
         elif config.enable_vectors:
-            models_dir = (
-                Path(os.environ["MEMD_MODELS_DIR"])
-                if os.environ.get("MEMD_MODELS_DIR")
-                else (config.home / "models")
-            )
             embedder = OnnxBgeSmallEmbedder(
                 model_id=config.vector_model,
                 cache_dir=models_dir,
@@ -138,6 +140,17 @@ class MemdRuntime:
         else:
             self.vector_index = None
 
+        if reranker is not None:
+            self.reranker: Reranker | None = reranker
+        elif config.enable_vectors and config.enable_reranker:
+            self.reranker = OnnxCrossEncoderReranker(
+                model_id=config.reranker_model,
+                cache_dir=models_dir,
+                defer_until_ready=bool(config.prewarm_vectors),
+            )
+        else:
+            self.reranker = None
+
         self._stop_event = threading.Event()
         self._sync_lock = threading.Lock()
         self._sync_thread: threading.Thread | None = None
@@ -146,6 +159,8 @@ class MemdRuntime:
 
         if self.vector_index is not None and config.prewarm_vectors:
             self.vector_index.start_background_warmup()
+        if self.reranker is not None and config.prewarm_vectors and hasattr(self.reranker, "start_background_warmup"):
+            self.reranker.start_background_warmup()
 
         if config.sync_interval_seconds > 0:
             self._start_background_sync(config.sync_interval_seconds)
@@ -282,6 +297,7 @@ class MemdRuntime:
                     limit=limit,
                     cursor=cursor,
                     vector_index=self.vector_index,
+                    reranker=self.reranker,
                 )
             except MemdError as e:
                 return e.to_dict()
@@ -471,6 +487,9 @@ class MemdRuntime:
                     "port": self.bound_port,
                     "vectors_enabled": self.vector_index is not None,
                     "vectors_ready": self.vector_index.is_ready if self.vector_index is not None else False,
+                    "reranker_enabled": self.reranker is not None,
+                    "reranker_ready": self.reranker.is_ready if self.reranker is not None else False,
+                    "reranker_model": self.reranker.model_id if self.reranker is not None else None,
                     "sync_enabled": self.config.sync_interval_seconds > 0,
                     "sync_interval_seconds": self.config.sync_interval_seconds,
                     "last_sync_at": self.last_sync_at,

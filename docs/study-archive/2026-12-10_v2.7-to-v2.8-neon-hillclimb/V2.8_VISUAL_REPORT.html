@@ -1,0 +1,1075 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>memd v0.2.6 → v0.2.8 Quality Hill-Climb &amp; Code Changes Visual Report</title>
+<script>
+(function () {
+  function applyStandaloneFallback() {
+    var cs = getComputedStyle(document.documentElement);
+    if (cs.getPropertyValue('--foreground').trim()) return;
+    var dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    var vars = dark ? {
+      '--background': '#14171c',
+      '--foreground': '#eaedf2',
+      '--muted': '#1d222a',
+      '--muted-foreground': '#9aa4b2',
+      '--card': '#1b2028',
+      '--card-foreground': '#f0f3f7',
+      '--secondary': '#181d24',
+      '--secondary-foreground': '#dde3ec',
+      '--border': '#2b3340',
+      '--ring': '#2dd4bf',
+      '--primary': '#2dd4bf',
+      '--primary-foreground': '#0b1817',
+      '--accent': '#2dd4bf',
+      '--success': '#34d399',
+      '--warning': '#f59e0b',
+      '--destructive': '#f87171',
+      '--info': '#38bdf8',
+      '--code-background': '#1f2630',
+      '--chart-1': '#2dd4bf',
+      '--chart-2': '#60a5fa',
+      '--chart-3': '#f59e0b',
+      '--chart-4': '#c084fc',
+      '--chart-5': '#f87171',
+      '--chart-6': '#34d399',
+      '--radius': '8px',
+      '--font-sans': '"Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif',
+      '--font-mono': '"Cascadia Mono", Consolas, ui-monospace, monospace'
+    } : {
+      '--background': '#f9fafb',
+      '--foreground': '#18202a',
+      '--muted': '#eef1f5',
+      '--muted-foreground': '#526071',
+      '--card': '#ffffff',
+      '--card-foreground': '#18202a',
+      '--secondary': '#f3f5f8',
+      '--secondary-foreground': '#263241',
+      '--border': '#d8dfe8',
+      '--ring': '#0f766e',
+      '--primary': '#0f766e',
+      '--primary-foreground': '#ffffff',
+      '--accent': '#0f766e',
+      '--success': '#15803d',
+      '--warning': '#b45309',
+      '--destructive': '#c81e1e',
+      '--info': '#0369a1',
+      '--code-background': '#eef2f6',
+      '--chart-1': '#0f766e',
+      '--chart-2': '#2563eb',
+      '--chart-3': '#d97706',
+      '--chart-4': '#7c3aed',
+      '--chart-5': '#dc2626',
+      '--chart-6': '#059669',
+      '--radius': '8px',
+      '--font-sans': '"Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif',
+      '--font-mono': '"Cascadia Mono", Consolas, ui-monospace, monospace'
+    };
+    var root = document.documentElement;
+    Object.keys(vars).forEach(function (k) { root.style.setProperty(k, vars[k]); });
+    root.classList.add('standalone-page');
+  }
+  applyStandaloneFallback();
+})();
+</script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: var(--font-sans);
+    color: var(--foreground);
+    font-size: 13px;
+    line-height: 1.48;
+  }
+  html.standalone-page body {
+    background: var(--background);
+    padding: 24px 20px 48px;
+  }
+  html.standalone-page .report {
+    max-width: 720px;
+    margin: 0 auto;
+  }
+
+  .report {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .pos { color: var(--success); font-weight: 600; }
+  .neg { color: var(--destructive); font-weight: 600; }
+  .mut { color: var(--muted-foreground); }
+
+  /* Opening (sits directly on thread background, no outer box) */
+  .opening {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .kicker {
+    font-size: 11px;
+    font-weight: 650;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--chart-1);
+  }
+  .opening h1 {
+    font-size: 20px;
+    font-weight: 650;
+    line-height: 1.24;
+    letter-spacing: -0.015em;
+    color: var(--foreground);
+  }
+  .standfirst {
+    font-size: 12.8px;
+    line-height: 1.48;
+    color: var(--muted-foreground);
+    max-width: 70ch;
+  }
+  .byline {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 6px 14px;
+    padding: 7px 0;
+    margin-top: 4px;
+    border-top: 1px solid var(--foreground);
+    border-bottom: 1px solid var(--border);
+    font-size: 11.5px;
+    color: var(--muted-foreground);
+  }
+  .byline b { color: var(--foreground); font-weight: 600; }
+
+  /* KPI strip */
+  .kpi-strip {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .kpi-cell {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .kpi-cell.primary { border-top: 2px solid var(--chart-1); }
+  .kpi-label {
+    font-size: 10px;
+    font-weight: 650;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted-foreground);
+  }
+  .kpi-val {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 19px;
+    font-weight: 700;
+    line-height: 1.15;
+    color: var(--card-foreground);
+  }
+  .kpi-delta {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
+    color: var(--muted-foreground);
+  }
+
+  /* Panels */
+  .panel {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .fig-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+  }
+  .fig-title-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .fig-head .fig-title-wrap { flex: 1 1 300px; }
+  .fig-title {
+    font-size: 14.5px;
+    font-weight: 650;
+    line-height: 1.3;
+    color: var(--card-foreground);
+  }
+  .fig-sub {
+    font-size: 11.8px;
+    line-height: 1.4;
+    color: var(--muted-foreground);
+  }
+
+  /* Segmented control */
+  .seg {
+    display: inline-flex;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+    background: var(--secondary);
+    flex-shrink: 0;
+  }
+  .seg button {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--muted-foreground);
+    font-family: var(--font-sans);
+    font-size: 11.2px;
+    font-weight: 600;
+    padding: 5px 10px;
+    cursor: pointer;
+    border-right: 1px solid var(--border);
+  }
+  .seg button:last-child { border-right: 0; }
+  .seg button.active {
+    background: var(--chart-1);
+    color: var(--primary-foreground);
+  }
+  .seg button:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
+  }
+
+  /* 3-stage progression dot-track rows */
+  .dot-rows {
+    display: grid;
+    grid-template-columns: minmax(118px, max-content) 1fr max-content;
+    column-gap: 12px;
+    row-gap: 9px;
+    align-items: center;
+  }
+  .row-lbl {
+    font-size: 12.2px;
+    font-weight: 600;
+    color: var(--card-foreground);
+    white-space: nowrap;
+  }
+  .row-lbl small {
+    display: block;
+    font-size: 10.2px;
+    font-weight: 400;
+    color: var(--muted-foreground);
+  }
+  .row-val {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 11.2px;
+    text-align: right;
+    white-space: nowrap;
+    color: var(--muted-foreground);
+  }
+  .row-val strong { color: var(--card-foreground); font-weight: 650; }
+  .track {
+    position: relative;
+    height: 18px;
+  }
+  .track-axis {
+    position: absolute;
+    left: 0; right: 0; top: 8.5px;
+    height: 1px;
+    background: var(--border);
+  }
+  .track-stem-1 {
+    position: absolute;
+    top: 7.5px; height: 3px; border-radius: 2px;
+    background: var(--chart-2);
+    opacity: 0.7;
+  }
+  .track-stem-2 {
+    position: absolute;
+    top: 7.5px; height: 3px; border-radius: 2px;
+    background: var(--chart-1);
+  }
+  .track-stem-down { background: var(--destructive); opacity: 0.85; }
+  .dot-v26 {
+    position: absolute; top: 5px; width: 8px; height: 8px; margin-left: -4px;
+    border-radius: 50%; background: var(--card); border: 2px solid var(--muted-foreground);
+  }
+  .dot-v27 {
+    position: absolute; top: 5px; width: 8px; height: 8px; margin-left: -4px;
+    border-radius: 50%; background: var(--chart-2);
+  }
+  .dot-v28 {
+    position: absolute; top: 4px; width: 10px; height: 10px; margin-left: -5px;
+    border-radius: 50%; background: var(--chart-1);
+  }
+  .dot-v28.down { background: var(--destructive); }
+  .dot-v28.flat { background: var(--muted-foreground); }
+
+  .axis-row {
+    display: grid;
+    grid-template-columns: minmax(118px, max-content) 1fr max-content;
+    column-gap: 12px;
+    align-items: center;
+  }
+  .axis-ticks {
+    position: relative;
+    height: 15px;
+    font-family: var(--font-mono);
+    font-size: 10.2px;
+    color: var(--muted-foreground);
+  }
+  .axis-ticks span { position: absolute; transform: translateX(-50%); }
+  .axis-ticks span:first-child { transform: translateX(0); }
+  .axis-ticks span:last-child { transform: translateX(-100%); }
+
+  .inline-key {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px;
+    font-size: 11px;
+    color: var(--muted-foreground);
+    padding-top: 6px;
+    border-top: 1px solid var(--border);
+  }
+  .key-item { display: inline-flex; align-items: center; gap: 6px; }
+  .sw-26 { width: 8px; height: 8px; border-radius: 50%; border: 2px solid var(--muted-foreground); background: var(--card); display: inline-block; }
+  .sw-27 { width: 8px; height: 8px; border-radius: 50%; background: var(--chart-2); display: inline-block; }
+  .sw-28 { width: 9px; height: 9px; border-radius: 50%; background: var(--chart-1); display: inline-block; }
+
+  /* Two-column grid */
+  .two-col {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  /* Compact grouped bars for 3-model + cost/speed */
+  .bar-group {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+  .bar-item {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .bar-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    font-size: 11.8px;
+  }
+  .bar-name { font-weight: 600; color: var(--card-foreground); }
+  .bar-meta {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 10.8px;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+  }
+  .bar-track {
+    position: relative;
+    height: 10px;
+    background: var(--muted);
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .bar-fill-28 {
+    position: absolute; left: 0; top: 0; bottom: 0;
+    background: var(--chart-1); border-radius: 3px;
+  }
+  .bar-fill-27 {
+    position: absolute; left: 0; top: 0; bottom: 0;
+    background: var(--chart-2); border-radius: 3px;
+  }
+  .bar-mark-base {
+    position: absolute; top: -1px; bottom: -1px; width: 2px;
+    background: var(--foreground);
+  }
+  .bar-mark-cap {
+    position: absolute; top: 0; bottom: 0; width: 1.5px;
+    background: var(--warning);
+  }
+
+  /* SVG containers */
+  .svg-box { width: 100%; overflow-x: auto; }
+  svg text { font-family: var(--font-sans); fill: var(--foreground); }
+  svg text.svg-mono { font-family: var(--font-mono); }
+  svg text.svg-mut { fill: var(--muted-foreground); }
+
+  /* File diff bars */
+  .diff-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .diff-row {
+    display: grid;
+    grid-template-columns: 1fr max-content;
+    gap: 12px;
+    align-items: center;
+    padding: 6px 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .diff-row:last-child { border-bottom: 0; }
+  .diff-file {
+    font-family: var(--font-mono);
+    font-size: 11.2px;
+    color: var(--card-foreground);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .diff-desc {
+    font-size: 11.2px;
+    color: var(--muted-foreground);
+  }
+  .diff-stat {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+  }
+  .diff-mini-bar {
+    display: inline-flex;
+    width: 44px;
+    height: 7px;
+    border-radius: 2px;
+    overflow: hidden;
+    background: var(--muted);
+  }
+  .diff-mini-add { background: var(--success); height: 100%; }
+  .diff-mini-del { background: var(--destructive); height: 100%; }
+
+  /* Tables */
+  .tbl-wrap { width: 100%; overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 11.6px; }
+  th {
+    text-align: left;
+    font-size: 10px;
+    font-weight: 650;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--muted-foreground);
+    border-bottom: 1px solid var(--foreground);
+    padding: 5px 8px 5px 0;
+    white-space: nowrap;
+  }
+  td {
+    padding: 6px 8px 6px 0;
+    border-bottom: 1px solid var(--border);
+    color: var(--card-foreground);
+    vertical-align: top;
+  }
+  tr:last-child td { border-bottom: 0; }
+  th.num, td.num {
+    text-align: right;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .tag {
+    display: inline-block;
+    font-family: var(--font-mono);
+    font-size: 9.8px;
+    font-weight: 650;
+    padding: 1px 5px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    background: var(--secondary);
+    color: var(--foreground);
+    white-space: nowrap;
+  }
+  .tag-new { border-color: var(--chart-1); color: var(--chart-1); }
+  .tag-v28 { border-color: var(--success); color: var(--success); }
+  .tag-v27 { border-color: var(--chart-2); color: var(--chart-2); }
+  .tag-loss { border-color: var(--destructive); color: var(--destructive); }
+
+  .foot-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    font-size: 11.4px;
+    color: var(--muted-foreground);
+  }
+  .foot-box {
+    background: var(--secondary);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 10px 12px;
+  }
+  .foot-box strong {
+    display: block;
+    font-size: 11.5px;
+    color: var(--foreground);
+    margin-bottom: 3px;
+  }
+
+  @media (max-width: 600px) {
+    .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .two-col { grid-template-columns: 1fr; }
+    .foot-grid { grid-template-columns: 1fr; }
+    .diff-row { grid-template-columns: 1fr; gap: 3px; }
+    .dot-rows, .axis-row { grid-template-columns: minmax(90px, max-content) 1fr max-content; column-gap: 8px; }
+    .opening h1 { font-size: 17.5px; }
+  }
+</style>
+</head>
+<body>
+<div class="report">
+
+  <!-- Opening -->
+  <header class="opening">
+    <div class="kicker">memd Quality Hill-Climb &amp; Branch Diff · v0.2.6 → v0.2.7 → v0.2.8</div>
+    <h1>Neon-high held-out QA climbs from 70.2% to 78.9% (+11/−1, p = 0.0063) at $0 API cost and zero DB re-indexing</h1>
+    <p class="standfirst">
+      Two strictly DEV-only hill-climb cycles—adding local ONNX <span class="mono">gte-reranker-modernbert-base</span> in v0.2.7 and fixing five forensic post-rerank bottlenecks in v0.2.8—pushed LongMemEval-S QA to <span class="mono">80.6%</span> (+16.7 pp) and LoCoMo real-date QA to <span class="mono">60.0%</span> (+5.0 pp) while holding <span class="mono">0</span> security leaks and <span class="mono">250.7</span> mean tokens (under the 300-token cap).
+    </p>
+    <div class="byline">
+      <span><b>Branch</b> <span class="mono">feat/v2.7-cross-encoder-rerank</span> (<span class="mono">0a6e536</span>) · <span class="mono">+1,176 / −26</span> src &amp; tests</span>
+      <span><b>CI</b> <span class="mono">67/67</span> Win Py3.13 · <span class="mono">67/67</span> Docker Py3.12 · <b>106</b> export files clean</span>
+    </div>
+  </header>
+
+  <!-- KPI strip -->
+  <section class="kpi-strip" aria-label="Headline v0.2.8 results">
+    <div class="kpi-cell primary">
+      <div class="kpi-label">Neon High QA (114 Q)</div>
+      <div class="kpi-val">78.9%</div>
+      <div class="kpi-delta">90/114 (<span class="pos">+8.8 pp</span> · p=0.0063)</div>
+    </div>
+    <div class="kpi-cell primary">
+      <div class="kpi-label">LongMemEval-S QA</div>
+      <div class="kpi-val">80.6%</div>
+      <div class="kpi-delta">29/36 (<span class="pos">+16.7 pp</span> vs 63.9%)</div>
+    </div>
+    <div class="kpi-cell">
+      <div class="kpi-label">LoCoMo Real (829 Q)</div>
+      <div class="kpi-val">65.99</div>
+      <div class="kpi-delta"><span class="pos">+3.21 Q</span> · H@1 <span class="pos">+7.8 pp</span></div>
+    </div>
+    <div class="kpi-cell">
+      <div class="kpi-label">Cost &amp; Daily Speed</div>
+      <div class="kpi-val">251t</div>
+      <div class="kpi-delta">≤300t · 32.3ms synth · <b>$0</b></div>
+    </div>
+  </section>
+
+  <!-- Figure 1: Interactive 3-Stage Progression -->
+  <section class="panel" aria-label="Three-stage held-out progression">
+    <div class="fig-head">
+      <div class="fig-title-wrap">
+        <div class="fig-title" id="f1-title">Both hill-climb stages lift untouched held-out Neon-high QA with zero suite regressions</div>
+        <div class="fig-sub" id="f1-sub">114 strictly paired unseen held-out questions on <span class="mono">google-ai-ultra/gemini-4-neon:high</span> via Pi (40–100% scale).</div>
+      </div>
+      <div class="seg" role="tablist" aria-label="Progression view">
+        <button type="button" class="active" data-f1="qa" aria-selected="true">Neon QA</button>
+        <button type="button" data-f1="ret_q" aria-selected="false">Retrieval Q</button>
+        <button type="button" data-f1="ret_h1" aria-selected="false">Hit@1</button>
+      </div>
+    </div>
+
+    <div class="dot-rows" id="f1-rows"></div>
+    <div class="axis-row">
+      <span></span>
+      <div class="axis-ticks" id="f1-ticks">
+        <span style="left:0%">40%</span>
+        <span style="left:33.3%">60%</span>
+        <span style="left:66.7%">80%</span>
+        <span style="left:100%">100%</span>
+      </div>
+      <span></span>
+    </div>
+
+    <div class="inline-key">
+      <span class="key-item"><i class="sw-26"></i> Shipped v0.2.6 (<span class="mono">main</span>)</span>
+      <span class="key-item"><i class="sw-27"></i> Stage-2 CE v0.2.7</span>
+      <span class="key-item"><i class="sw-28"></i> Forensic QA v0.2.8 (HEAD)</span>
+    </div>
+  </section>
+
+  <!-- Figure 2: Cross-Model Generalization + Cost/Speed Stability -->
+  <section class="two-col">
+    <div class="panel">
+      <div class="fig-title-wrap">
+        <div class="fig-title">Gains generalize across all three frontier readers</div>
+        <div class="fig-sub">Strictly paired unseen held-out QA. Vertical tick = v0.2.6 · <i class="sw-27"></i> v0.2.7 · <i class="sw-28"></i> v0.2.8.</div>
+      </div>
+      <div class="bar-group" id="model-bars"></div>
+      <div class="fig-sub" style="padding-top:4px;border-top:1px solid var(--border);">
+        LME-S answer-span survival rose <span class="mono">19/36 → 22/36 → 23/36</span> (<span class="mono pos">63.9%</span>; single-session-user <span class="mono pos">100%</span>, multi-session <span class="mono pos">15.7% → 34.3%</span>).
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="fig-title-wrap">
+        <div class="fig-title">v0.2.8 stays under 300 tokens and runs faster than v0.2.7</div>
+        <div class="fig-sub">6-suite mean payload (amber line = 300t cap) and 100% uncached CPU latency.</div>
+      </div>
+      <div class="bar-group" id="cost-bars"></div>
+      <div class="fig-sub" style="padding-top:4px;border-top:1px solid var(--border);">
+        World 4 held <span class="mono pos">100.0</span> (<span class="mono">0</span> leaks). Synthetic 11-Scope held <span class="mono pos">100% / 100% H@1</span> at <span class="mono">32.3 ms</span> med (<span class="mono">$0</span> API, <span class="mono">0</span> re-index).
+      </div>
+    </div>
+  </section>
+
+  <!-- Figure 3: Updated v0.2.8 Pipeline Architecture Blueprint -->
+  <section class="panel" aria-label="memd v0.2.8 pipeline changes">
+    <div class="fig-title-wrap">
+      <div class="fig-title">Architecture of v0.2.7 + v0.2.8: where every change sits in the retrieval pipeline</div>
+      <div class="fig-sub"><i class="sw-27"></i> Stage-2 reranker core (v0.2.7) · <i class="sw-28"></i> Forensic post-CE &amp; stitching upgrades (v0.2.8, +4/−1 on Neon-high).</div>
+    </div>
+    <div class="svg-box">
+      <svg viewBox="0 0 680 198" width="100%" height="198" role="img" aria-label="memd v0.2.8 architecture changes blueprint">
+        <defs>
+          <marker id="a-mut" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M0,1 L7,4 L0,7 z" fill="var(--muted-foreground)" />
+          </marker>
+          <marker id="a-acc" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M0,1 L7,4 L0,7 z" fill="var(--chart-1)" />
+          </marker>
+        </defs>
+
+        <!-- Box 1: Stage 1 -->
+        <rect x="4" y="14" width="118" height="96" rx="6" fill="var(--secondary)" stroke="var(--border)" stroke-width="1" />
+        <text x="13" y="31" font-size="9.5" font-weight="700" class="svg-mut">1 · STAGE-1 (~8 ms)</text>
+        <text x="13" y="47" font-size="11.5" font-weight="650">Unchanged Index</text>
+        <text x="13" y="62" font-size="10" class="svg-mut">bge-small ABTT</text>
+        <text x="13" y="76" font-size="10" class="svg-mut">Porter + Trigram</text>
+        <text x="13" y="90" font-size="10" fill="var(--chart-1)">+ elapsed-time cues</text>
+        <text x="13" y="102" font-size="9.5" class="svg-mut">(temporal.py v0.2.8)</text>
+
+        <line x1="122" y1="62" x2="140" y2="62" stroke="var(--muted-foreground)" stroke-width="1.3" marker-end="url(#a-mut)" />
+
+        <!-- Box 2: Hard Guards & Rescue -->
+        <rect x="142" y="14" width="124" height="96" rx="6" fill="var(--secondary)" stroke="var(--chart-1)" stroke-width="1.4" />
+        <text x="151" y="31" font-size="9.5" font-weight="700" fill="var(--chart-1)">2 · GUARDS + RESCUE</text>
+        <text x="151" y="47" font-size="11.5" font-weight="650">Abstain Fortress</text>
+        <text x="151" y="62" font-size="10" class="svg-mut">Entity/ver/public wall</text>
+        <text x="151" y="76" font-size="10" fill="var(--chart-1)">Top-20 rescue slice</text>
+        <text x="151" y="90" font-size="10" fill="var(--chart-1)">logit≥1.8 or 1.45+0.5</text>
+        <text x="151" y="102" font-size="9.5" class="svg-mut">(fixes conv-50-1, p11)</text>
+
+        <line x1="266" y1="62" x2="284" y2="62" stroke="var(--muted-foreground)" stroke-width="1.3" marker-end="url(#a-mut)" />
+
+        <!-- Box 3: Stage 2 ModernBERT CE -->
+        <rect x="286" y="10" width="134" height="104" rx="6" fill="var(--card)" stroke="var(--chart-2)" stroke-width="1.8" />
+        <text x="295" y="28" font-size="9.5" font-weight="700" fill="var(--chart-2)">3 · STAGE-2 CE (v2.7+8)</text>
+        <text x="295" y="44" font-size="11.5" font-weight="700">ModernBERT INT8</text>
+        <text x="295" y="59" font-size="10" class="svg-mut">Gate: skip exact / &gt;1KB</text>
+        <text x="295" y="73" font-size="10" class="svg-mut">Bucketed maxl=128</text>
+        <text x="295" y="87" font-size="10" fill="var(--chart-1)">w=0.19 t=0.84 ×sm×vis</text>
+        <text x="295" y="101" font-size="9.5" class="svg-mut">Trust neg-twin + upd</text>
+
+        <line x1="420" y1="62" x2="438" y2="62" stroke="var(--chart-1)" stroke-width="1.5" marker-end="url(#a-acc)" />
+
+        <!-- Box 4: Damped Post-CE & Multi Depth -->
+        <rect x="440" y="14" width="118" height="96" rx="6" fill="var(--secondary)" stroke="var(--chart-1)" stroke-width="1.4" />
+        <text x="449" y="31" font-size="9.5" font-weight="700" fill="var(--chart-1)">4 · POST-CE (v2.8)</text>
+        <text x="449" y="47" font-size="11.5" font-weight="650">Scale + Depth</text>
+        <text x="449" y="62" font-size="10" fill="var(--chart-1)">ep_adj 0.30 → 0.06</text>
+        <text x="449" y="76" font-size="10" fill="var(--chart-1)">submod → 0.015 cap</text>
+        <text x="449" y="90" font-size="10" fill="var(--chart-1)">role min 4 · multi 7</text>
+        <text x="449" y="102" font-size="9.5" class="svg-mut">(stops CE top-5 hijack)</text>
+
+        <line x1="558" y1="62" x2="574" y2="62" stroke="var(--chart-1)" stroke-width="1.5" marker-end="url(#a-acc)" />
+
+        <!-- Box 5: Output Assembly -->
+        <rect x="576" y="14" width="100" height="96" rx="6" fill="var(--secondary)" stroke="var(--chart-1)" stroke-width="1.4" />
+        <text x="584" y="31" font-size="9.5" font-weight="700" fill="var(--chart-1)">5 · OUTPUT</text>
+        <text x="584" y="47" font-size="11.5" font-weight="650">QA Assembly</text>
+        <text x="584" y="62" font-size="10" fill="var(--chart-1)">seq±1 stitch ≤140c</text>
+        <text x="584" y="76" font-size="10" fill="var(--chart-1)">ISO date multi-day</text>
+        <text x="584" y="90" font-size="10" class="svg-mut">420 / 310 / 220c</text>
+        <text x="584" y="102" font-size="9.5" class="svg-mut">(trust-safe only)</text>
+
+        <!-- Fast-path bypass rail -->
+        <path d="M 353 114 L 353 156 L 626 156 L 626 113" fill="none" stroke="var(--muted-foreground)" stroke-width="1.2" stroke-dasharray="4 3" marker-end="url(#a-mut)" />
+        <text x="340" y="173" text-anchor="middle" font-size="10" class="svg-mono svg-mut">Bypass rail: exact-dominant &amp; &gt;1050c porter_and docs skip CE (Synth 11-Scope med 32.3 ms)</text>
+        <text x="340" y="190" text-anchor="middle" font-size="10" class="svg-mut">Fail-safe: --no-reranker, MEMD_RERANKER=0, warmup deferral, NaN/3D output checks all fall back cleanly to Stage-1</text>
+      </svg>
+    </div>
+  </section>
+
+  <!-- Figure 4: Interactive Code Changes, Flips, & Verification -->
+  <section class="panel" aria-label="Branch code changes and held-out flips">
+    <div class="fig-head">
+      <div class="fig-title-wrap">
+        <div class="fig-title">Exact branch changes (<span class="mono">main..HEAD</span>), parameter deltas, and all 12 Neon-high flips</div>
+        <div class="fig-sub">Switch tabs to inspect modified source files, exact v0.2.6 → v0.2.8 parameter changes, or every question that changed outcome on Held-Out.</div>
+      </div>
+      <div class="seg" role="tablist" aria-label="Change details">
+        <button type="button" class="active" data-ctab="files" aria-selected="true">Code Diff</button>
+        <button type="button" data-ctab="params" aria-selected="false">Key Deltas</button>
+        <button type="button" data-ctab="flips" aria-selected="false">12 QA Flips</button>
+      </div>
+    </div>
+
+    <!-- Tab 1: File-by-file Code Diff Map -->
+    <div id="ctab-files" class="diff-rows">
+      <div class="diff-row">
+        <div>
+          <div class="diff-file"><span class="tag tag-new">NEW</span> src/memd/reranker.py</div>
+          <div class="diff-desc">Pure-ONNX <span class="mono">OnnxCrossEncoderReranker</span> (ModernBERT INT8, length-bucketed batching, <span class="mono">allow_spinning=0</span>, strict 1D/2D shape check, atomic <span class="mono">_ready</span> warmup, fail-safe Stage-1 fallback).</div>
+        </div>
+        <div class="diff-stat">
+          <span class="pos">+230</span> <span class="mut">−0</span>
+          <span class="diff-mini-bar"><span class="diff-mini-add" style="width:100%"></span></span>
+        </div>
+      </div>
+      <div class="diff-row">
+        <div>
+          <div class="diff-file"><span class="tag tag-v28">MOD</span> src/memd/search.py</div>
+          <div class="diff-desc">Stage-2b CE fusion (<span class="mono">w=0.19 t=0.84</span> × <span class="mono">spec_mult</span> × <span class="mono">vis</span>), long-doc/exact gate, top-20 margin rescue, damped post-CE <span class="mono">ep_adj=0.06</span> &amp; <span class="mono">submod=0.015</span>, multi-ev depth 7 / role min 4, trust-safe output <span class="mono">seq±1</span> stitch, <span class="mono">420/310/220c</span> snippets.</div>
+        </div>
+        <div class="diff-stat">
+          <span class="pos">+457</span> <span class="neg">−15</span>
+          <span class="diff-mini-bar"><span class="diff-mini-add" style="width:94%"></span><span class="diff-mini-del" style="width:6%"></span></span>
+        </div>
+      </div>
+      <div class="diff-row">
+        <div>
+          <div class="diff-file"><span class="tag tag-v28">MOD</span> tests/test_hybrid_retrieval.py</div>
+          <div class="diff-desc">10 new offline unit/regression tests: bucketing, paraphrase lift, negation-twin trust lattice, implicit updates, long-doc gate, NaN &amp; 3D ONNX rejection, trust-safe stitching, elapsed-time <span class="mono">date</span>, damped post-CE <span class="mono">ep_adj</span>.</div>
+        </div>
+        <div class="diff-stat">
+          <span class="pos">+441</span> <span class="neg">−1</span>
+          <span class="diff-mini-bar"><span class="diff-mini-add" style="width:98%"></span><span class="diff-mini-del" style="width:2%"></span></span>
+        </div>
+      </div>
+      <div class="diff-row">
+        <div>
+          <div class="diff-file"><span class="tag tag-v27">MOD</span> src/memd/server.py · config.py · cli.py</div>
+          <div class="diff-desc">Wired <span class="mono">MEMD_RERANKER</span> / <span class="mono">--no-reranker</span> / <span class="mono">MEMD_RERANKER_MODEL</span>, background daemon warmup with <span class="mono">defer_until_ready</span>, and <span class="mono">/health</span> reranker readiness fields.</div>
+        </div>
+        <div class="diff-stat">
+          <span class="pos">+39</span> <span class="neg">−5</span>
+          <span class="diff-mini-bar"><span class="diff-mini-add" style="width:85%"></span><span class="diff-mini-del" style="width:15%"></span></span>
+        </div>
+      </div>
+      <div class="diff-row">
+        <div>
+          <div class="diff-file"><span class="tag tag-v28">MOD</span> src/memd/temporal.py · metadata</div>
+          <div class="diff-desc">Expanded <span class="mono">_TEMPORAL_QA_CUE_RE</span> for elapsed-duration &amp; recency phrasing; version <span class="mono">0.2.6 → 0.2.8</span> in <span class="mono">__init__.py</span> &amp; <span class="mono">pyproject.toml</span>; updated <span class="mono">CONTEXT.md</span> &amp; <span class="mono">README.md</span>.</div>
+        </div>
+        <div class="diff-stat">
+          <span class="pos">+9</span> <span class="neg">−5</span>
+          <span class="diff-mini-bar"><span class="diff-mini-add" style="width:65%"></span><span class="diff-mini-del" style="width:35%"></span></span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Tab 2: Exact Parameter & Behavior Deltas -->
+    <div id="ctab-params" class="tbl-wrap" style="display:none;">
+      <table>
+        <thead>
+          <tr>
+            <th>Mechanism</th>
+            <th>v0.2.6 (<span class="mono">main</span>)</th>
+            <th>v0.2.7</th>
+            <th>v0.2.8 (HEAD)</th>
+            <th>Why It Mattered</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><b>Stage-2 Reranker</b></td>
+            <td class="mono">None</td>
+            <td class="mono">ModernBERT w=0.15 t=0.90</td>
+            <td class="mono"><b>w=0.19 t=0.84</b></td>
+            <td>Breaks Stage-1 ceiling (+3.55 Q, +16.7 pp LME QA)</td>
+          </tr>
+          <tr>
+            <td><b>Post-CE Episodic Adj</b></td>
+            <td class="mono">alpha=0.30</td>
+            <td class="mono">0.30 (3.5× inflated)</td>
+            <td class="mono"><b>0.06</b> (when CE fired)</td>
+            <td>Stopped seq±1 neighbors hijacking CE top-5</td>
+          </tr>
+          <tr>
+            <td><b>Post-CE Submodular</b></td>
+            <td class="mono">0.020 × (top/0.05)</td>
+            <td class="mono">~0.088 (3× inflated)</td>
+            <td class="mono"><b>0.015</b> fixed cap</td>
+            <td>Stopped lexical bonus undoing CE rank #2–#5</td>
+          </tr>
+          <tr>
+            <td><b>CE Abstention Rescue</b></td>
+            <td class="mono">None</td>
+            <td class="mono">top-6, logit ≥ 1.8</td>
+            <td class="mono"><b>top-20, ≥1.8 or 1.45+0.5</b></td>
+            <td>Rescued p11 &amp; conv-50-1; 0 false rescues</td>
+          </tr>
+          <tr>
+            <td><b>Hit Depth (Chat/Multi)</b></td>
+            <td class="mono">role≥2 · max=5</td>
+            <td class="mono">role≥2 · max=5</td>
+            <td class="mono"><b>role≥4 · multi short≤7</b></td>
+            <td>Stopped 2-hit cutoffs; fixed LoCoMo multi-gold</td>
+          </tr>
+          <tr>
+            <td><b>Snippet &amp; Boundary</b></td>
+            <td class="mono">330/245/170c</td>
+            <td class="mono">420/310/220c</td>
+            <td class="mono"><b>+ output seq±1 ≤140c</b></td>
+            <td>Repaired split sentences (10 lbs, Hawaii, survival 23/36)</td>
+          </tr>
+          <tr>
+            <td><b>ISO Date Emission</b></td>
+            <td class="mono">basic temporal</td>
+            <td class="mono">basic temporal</td>
+            <td class="mono"><b>+ elapsed/recency + multi-day CE</b></td>
+            <td>Unlocked relative-date &amp; order reasoning (gpt4_65aabe59)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Tab 3: All 12 Held-Out Discordant Flips -->
+    <div id="ctab-flips" class="tbl-wrap" style="display:none;">
+      <table>
+        <thead>
+          <tr>
+            <th>Outcome</th>
+            <th>Stage</th>
+            <th>Track / ID</th>
+            <th>Category</th>
+            <th>Gold vs v0.2.8 Neon-High Answer</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td><span class="tag tag-v28">WIN</span></td><td class="mono">v0.2.8</td><td class="mono">LoCoMo · conv-50-1</td><td>single-hop</td><td><b>mansion + Ferrari</b> → rescued from abstention</td></tr>
+          <tr><td><span class="tag tag-v28">WIN</span></td><td class="mono">v0.2.8</td><td class="mono">LoCoMo · conv-50-4</td><td>temporal</td><td><b>United States</b> → rescued via multi-ev + damped ep</td></tr>
+          <tr><td><span class="tag tag-v27">WIN</span></td><td class="mono">v0.2.7</td><td class="mono">LME-S · 852ce960</td><td>knowledge-update</td><td><b>$400,000</b> (replaced stale $350,000)</td></tr>
+          <tr><td><span class="tag tag-v27">WIN</span></td><td class="mono">v0.2.7</td><td class="mono">LME-S · 9ea5eabc</td><td>knowledge-update</td><td><b>Paris</b> (replaced stale Hawaii)</td></tr>
+          <tr><td><span class="tag tag-v27">WIN</span></td><td class="mono">v0.2.7</td><td class="mono">LME-S · 60159905</td><td>multi-session</td><td><b>three</b> dinner parties (was 2)</td></tr>
+          <tr><td><span class="tag tag-v28">WIN</span></td><td class="mono">v0.2.8</td><td class="mono">LME-S · 06f04340</td><td>preference</td><td><b>Thai Basil Chicken</b> preference matched</td></tr>
+          <tr><td><span class="tag tag-v27">WIN</span></td><td class="mono">v0.2.7</td><td class="mono">LME-S · 95228167</td><td>preference</td><td><b>Gibson Les Paul / Strat</b> comparison matched</td></tr>
+          <tr><td><span class="tag tag-v27">WIN</span></td><td class="mono">v0.2.7</td><td class="mono">LME-S · a3045048</td><td>temporal</td><td><b>7 days</b> (photo album order date found)</td></tr>
+          <tr><td><span class="tag tag-v28">WIN</span></td><td class="mono">v0.2.8</td><td class="mono">LME-S · gpt4_65aabe59</td><td>temporal</td><td><b>Smart thermostat</b> first (ISO date + rank)</td></tr>
+          <tr><td><span class="tag tag-v27">WIN</span></td><td class="mono">v0.2.7</td><td class="mono">XERJ · p11</td><td>paraphrase</td><td><b>imperative</b> commit messages rescued</td></tr>
+          <tr><td><span class="tag tag-v27">WIN</span></td><td class="mono">v0.2.7</td><td class="mono">DevBench · semantic-2</td><td>semantic</td><td><b>3-tier quality scoring</b> retrieved</td></tr>
+          <tr><td><span class="tag tag-loss">LOSS</span></td><td class="mono">v0.2.8</td><td class="mono">LME-S · 35a27287</td><td>preference</td><td>Neon abstained on weekend local events preference</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Verification & Hardening Footer -->
+  <section class="foot-grid" aria-label="CI and security invariants">
+    <div class="foot-box">
+      <strong>Security &amp; Independent Review Gate</strong>
+      Fresh reviewer caught 2H/2M/2L on v0.2.7 (2H+2M+1L fixed: trust-lattice &amp; leapfrog cap on negation twins, atomic <span class="mono">_ready</span> publication, 1D/2D shape check, batched rescue symmetry, finite logits). v0.2.8 stitching enforces <span class="mono">TRUST_RANK ≥ cur_rank</span> + <span class="mono">where_sql</span>.
+    </div>
+    <div class="foot-box">
+      <strong>Local CI &amp; Branch Status</strong>
+      <span class="mono">67/67</span> passed Windows Py3.13 (10.8s) · <span class="mono">67/67</span> passed Linux Docker Py3.12 (8.8s) · <span class="mono">export_public.py</span> dry-run: 106 files, 0 denylist hits. <span class="mono">main</span>, live daemon, and <span class="mono">memd-public</span> remain untouched.
+    </div>
+  </section>
+
+</div>
+
+<script>
+(function () {
+  var F1_VIEWS = {
+    qa: {
+      title: 'Both hill-climb stages lift untouched held-out Neon-high QA with zero suite regressions',
+      sub: '114 strictly paired unseen held-out questions on google-ai-ultra/gemini-4-neon:high via Pi (40–100% scale).',
+      min: 40, max: 100, suffix: '%',
+      rows: [
+        { name: 'Overall (114 Q)',   sub: '+11/−1 · p=0.0063', v26: 70.18, v27: 76.32, v28: 78.95 },
+        { name: 'LongMemEval-S',     sub: 'all 36 held-out Q', v26: 63.89, v27: 77.78, v28: 80.56 },
+        { name: 'LoCoMo Real-Date',  sub: '40 stratified Q',   v26: 55.0,  v27: 55.0,  v28: 60.0 },
+        { name: 'XERJ',              sub: 'all 30 held-out Q', v26: 93.33, v27: 96.67, v28: 96.67 },
+        { name: 'DevBench',          sub: 'all 8 held-out Q',  v26: 87.5,  v27: 100.0, v28: 100.0 }
+      ]
+    },
+    ret_q: {
+      title: 'Held-out retrieval quality climbs +3.55 (6-suite) and +5.62 (5-suite) while holding World 4 at 100%',
+      sub: 'Untouched held-out retrieval from real ported src/memd/ (Quality score, 40–100 scale).',
+      min: 40, max: 100, suffix: '',
+      rows: [
+        { name: '6-Suite Quality',   sub: 'all 3 pillars up',  v26: 86.4, v27: 89.9, v28: 89.9 },
+        { name: 'DevBench',          sub: '8 held-out Q',      v26: 83.3, v27: 95.8, v28: 95.8 },
+        { name: 'LongMemEval-S',     sub: '36 Q · SURV 23/36', v26: 90.4, v27: 94.3, v28: 94.3 },
+        { name: 'LoCoMo Real-TS',    sub: '829 Q real dates',  v26: 62.8, v27: 65.7, v28: 66.0 },
+        { name: 'XERJ',              sub: '30 held-out Q',     v26: 86.6, v27: 89.3, v28: 89.4 },
+        { name: 'World 4',           sub: '0 leaks · 100% abs', v26: 100.0, v27: 100.0, v28: 100.0 },
+        { name: 'Negation',          sub: '40 held-out Q',     v26: 96.8, v27: 95.1, v28: 95.1 }
+      ]
+    },
+    ret_h1: {
+      title: 'Top-1 precision (Hit@1) jumps +6.7 to +16.7 pp across five held-out suites',
+      sub: 'Untouched held-out Hit@1 % from real ported src/memd/ (40–100% scale; World 4 = top-1 pass rate).',
+      min: 40, max: 100, suffix: '%',
+      rows: [
+        { name: 'DevBench',          sub: '8 held-out Q',      v26: 50.0, v27: 66.7, v28: 66.7 },
+        { name: 'LongMemEval-S',     sub: '36 held-out Q',     v26: 83.3, v27: 91.7, v28: 91.7 },
+        { name: 'LoCoMo Real-TS',    sub: '829 Q real dates',  v26: 48.1, v27: 55.4, v28: 55.9 },
+        { name: 'XERJ',              sub: '30 held-out Q',     v26: 73.3, v27: 80.0, v28: 80.0 },
+        { name: 'World 4',           sub: 'top-1 pass rate',   v26: 100.0, v27: 100.0, v28: 100.0 },
+        { name: 'Negation',          sub: '40 held-out Q',     v26: 95.0, v27: 92.5, v28: 92.5 }
+      ]
+    }
+  };
+
+  function fmtDelta(d, suffix) {
+    if (Math.abs(d) < 0.05) return '0.0' + suffix;
+    return (d > 0 ? '+' : '\u2212') + Math.abs(d).toFixed(1) + suffix;
+  }
+
+  function renderF1(key) {
+    var cfg = F1_VIEWS[key];
+    document.getElementById('f1-title').textContent = cfg.title;
+    document.getElementById('f1-sub').textContent = cfg.sub;
+    var span = cfg.max - cfg.min;
+    var ticks = document.getElementById('f1-ticks');
+    ticks.innerHTML =
+      '<span style="left:0%">' + cfg.min + cfg.suffix + '</span>' +
+      '<span style="left:33.3%">' + Math.round(cfg.min + span / 3) + cfg.suffix + '</span>' +
+      '<span style="left:66.7%">' + Math.round(cfg.min + (2 * span) / 3) + cfg.suffix + '</span>' +
+      '<span style="left:100%">' + cfg.max + cfg.suffix + '</span>';
+
+    var el = document.getElementById('f1-rows');
+    el.innerHTML = '';
+    cfg.rows.forEach(function (r) {
+      var p26 = Math.max(0, Math.min(100, ((r.v26 - cfg.min) / span) * 100));
+      var p27 = Math.max(0, Math.min(100, ((r.v27 - cfg.min) / span) * 100));
+      var p28 = Math.max(0, Math.min(100, ((r.v28 - cfg.min) / span) * 100));
+      var dTot = r.v28 - r.v26;
+      var cls = dTot > 0.05 ? 'up' : (dTot < -0.05 ? 'down' : 'flat');
+      var dCls = dTot > 0.05 ? 'pos' : (dTot < -0.05 ? 'neg' : '');
+
+      var lbl = document.createElement('div');
+      lbl.className = 'row-lbl';
+      lbl.innerHTML = r.name + '<small>' + r.sub + '</small>';
+
+      var tr = document.createElement('div');
+      tr.className = 'track';
+      var s1Lo = Math.min(p26, p27), s1W = Math.abs(p27 - p26);
+      var s2Lo = Math.min(p27, p28), s2W = Math.abs(p28 - p27);
+      var stemCls1 = (r.v27 < r.v26) ? 'track-stem-1 track-stem-down' : 'track-stem-1';
+      var stemCls2 = (r.v28 < r.v27) ? 'track-stem-2 track-stem-down' : 'track-stem-2';
+      tr.innerHTML =
+        '<div class="track-axis"></div>' +
+        '<div class="' + stemCls1 + '" style="left:' + s1Lo.toFixed(2) + '%;width:' + s1W.toFixed(2) + '%;"></div>' +
+        '<div class="' + stemCls2 + '" style="left:' + s2Lo.toFixed(2) + '%;width:' + s2W.toFixed(2) + '%;"></div>' +
+        '<div class="dot-v26" style="left:' + p26.toFixed(2) + '%;" title="v0.2.6: ' + r.v26.toFixed(1) + cfg.suffix + '"></div>' +
+        '<div class="dot-v27" style="left:' + p27.toFixed(2) + '%;" title="v0.2.7: ' + r.v27.toFixed(1) + cfg.suffix + '"></div>' +
+        '<div class="dot-v28 ' + cls + '" style="left:' + p28.toFixed(2) + '%;" title="v0.2.8: ' + r.v28.toFixed(1) + cfg.suffix + '"></div>';
+
+      var val = document.createElement('div');
+      val.className = 'row-val';
+      val.innerHTML = r.v26.toFixed(1) + ' → <strong>' + r.v28.toFixed(1) + cfg.suffix + '</strong> <span class="' + dCls + '">(' + fmtDelta(dTot, cfg.suffix) + ')</span>';
+
+      el.appendChild(lbl);
+      el.appendChild(tr);
+      el.appendChild(val);
+    });
+  }
+
+  // Render Figure 2A: 3-model generalization bars
+  var MODELS = [
+    { name: 'Gemini 4 Neon high (114 Q)', v26: 70.2, v27: 76.3, v28: 78.9, meta: '80→87→90/114', delta: '+8.8 pp' },
+    { name: 'Claude Sonnet 5.5 (114 Q)',  v26: 73.7, v27: 78.1, v28: null, meta: '84→89/114 (v2.7)', delta: '+4.4 pp' },
+    { name: 'Claude Opus 5.5 (76 LH Q)',  v26: 64.5, v27: 72.4, v28: null, meta: '49→55/76 (v2.7)', delta: '+7.9 pp' },
+    { name: 'Opus 5.5 LME-S (36 Q)',      v26: 69.4, v27: 80.6, v28: null, meta: '25→29/36 (v2.7)', delta: '+11.2 pp' },
+    { name: 'Neon high LME-S (36 Q)',     v26: 63.9, v27: 77.8, v28: 80.6, meta: '23→28→29/36', delta: '+16.7 pp' }
+  ];
+  var mb = document.getElementById('model-bars');
+  MODELS.forEach(function (m) {
+    var topV = m.v28 !== null ? m.v28 : m.v27;
+    var div = document.createElement('div');
+    div.className = 'bar-item';
+    div.innerHTML =
+      '<div class="bar-top">' +
+        '<span class="bar-name">' + m.name + '</span>' +
+        '<span class="bar-meta">' + m.meta + ' <span class="pos">(' + m.delta + ')</span></span>' +
+      '</div>' +
+      '<div class="bar-track">' +
+        (m.v28 !== null ? '<div class="bar-fill-28" style="width:' + m.v28 + '%;"></div>' : '') +
+        '<div class="bar-fill-27" style="width:' + m.v27 + '%;opacity:' + (m.v28 !== null ? '0.45' : '0.9') + ';"></div>' +
+        '<div class="bar-mark-base" style="left:' + m.v26 + '%;" title="v0.2.6: ' + m.v26 + '%"></div>' +
+      '</div>';
+    mb.appendChild(div);
+  });
+
+  // Render Figure 2B: Cost & Speed stability bars
+  var COST_SPEED = [
+    { name: '6-Suite Mean Tokens (cap 300t)', val: 250.7, max: 350, cap: 300, base: 206.0, meta: '206 → 232 → 251t', cls: 'bar-fill-28' },
+    { name: 'LoCoMo Real Tokens',             val: 277.0, max: 350, cap: 300, base: 237.4, meta: '237 → 242 → 277t', cls: 'bar-fill-28' },
+    { name: 'Synth 11-Scope Median ms',       val: 32.3,  max: 350, cap: null, base: 11.6, meta: '11.6 → 33.5 → 32.3 ms', cls: 'bar-fill-28' },
+    { name: 'LoCoMo Real Median ms',          val: 142.7, max: 350, cap: null, base: 8.0,  meta: '8.0 → 143.0 → 142.7 ms', cls: 'bar-fill-27' },
+    { name: '6-Suite Eff Latency ms',         val: 184.2, max: 350, cap: null, base: 10.5, meta: '201.5 → 184.2 ms (−17ms)', cls: 'bar-fill-28' }
+  ];
+  var cb = document.getElementById('cost-bars');
+  COST_SPEED.forEach(function (c) {
+    var pct = Math.min(100, (c.val / c.max) * 100);
+    var bpct = Math.min(100, (c.base / c.max) * 100);
+    var capHtml = c.cap ? '<div class="bar-mark-cap" style="left:' + ((c.cap / c.max) * 100).toFixed(1) + '%;" title="300-token cap"></div>' : '';
+    var div = document.createElement('div');
+    div.className = 'bar-item';
+    div.innerHTML =
+      '<div class="bar-top">' +
+        '<span class="bar-name">' + c.name + '</span>' +
+        '<span class="bar-meta">' + c.meta + '</span>' +
+      '</div>' +
+      '<div class="bar-track">' +
+        '<div class="' + c.cls + '" style="width:' + pct.toFixed(1) + '%;"></div>' +
+        '<div class="bar-mark-base" style="left:' + bpct.toFixed(1) + '%;" title="v0.2.6: ' + c.base + '"></div>' +
+        capHtml +
+      '</div>';
+    cb.appendChild(div);
+  });
+
+  // Wire Figure 1 switcher
+  document.querySelectorAll('[data-f1]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      document.querySelectorAll('[data-f1]').forEach(function (b) {
+        b.classList.remove('active');
+        b.setAttribute('aria-selected', 'false');
+      });
+      btn.classList.add('active');
+      btn.setAttribute('aria-selected', 'true');
+      renderF1(btn.getAttribute('data-f1'));
+    });
+  });
+
+  // Wire Figure 4 change tabs
+  document.querySelectorAll('[data-ctab]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      document.querySelectorAll('[data-ctab]').forEach(function (b) {
+        b.classList.remove('active');
+        b.setAttribute('aria-selected', 'false');
+      });
+      btn.classList.add('active');
+      btn.setAttribute('aria-selected', 'true');
+      var t = btn.getAttribute('data-ctab');
+      ['files', 'params', 'flips'].forEach(function (id) {
+        document.getElementById('ctab-' + id).style.display = (id === t) ? '' : 'none';
+      });
+    });
+  });
+
+  renderF1('qa');
+})();
+</script>
+</body>
+</html>

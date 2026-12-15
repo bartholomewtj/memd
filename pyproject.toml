@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "memd"
-version = "0.2.6"
+version = "0.2.9"
 description = "Local, zero-LLM cross-agent MCP memory daemon and empirical benchmark suite"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -35,6 +35,11 @@ mem-mcp = "memd.mcp_stdio_shim:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/memd"]
+
+# The memory-audit scanner lives only in the self-contained skill folder; ship it inside the wheel
+# so `mem audit` / memd.audit work without the repo (editable installs read the skill folder directly).
+[tool.hatch.build.targets.wheel.force-include]
+"skills/memory-audit/scripts/audit_workspace.py" = "memd/_audit_workspace.py"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

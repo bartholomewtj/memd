@@ -27,11 +27,41 @@ def _load_module(path: Path, name: str):
     return mod
 
 
-def test_audit_script_byte_parity_and_stdlib_only():
-    """src/memd/audit.py and skills/memory-audit/scripts/audit_workspace.py must stay byte-identical."""
-    assert SRC_AUDIT.read_bytes() == SKILL_AUDIT.read_bytes(), (
-        "Out of sync! Copy src/memd/audit.py -> skills/memory-audit/scripts/audit_workspace.py"
-    )
+def test_audit_single_source_shim_and_wheel_mapping():
+    """memd.audit is a thin re-export of the skill script (the only copy), which wheels bundle via force-include."""
+    import tomllib
+
+    import memd.audit as shim
+
+    # The shim holds no audit logic of its own...
+    shim_src = SRC_AUDIT.read_text(encoding="utf-8")
+    assert "def audit_workspace" not in shim_src and "GLOSSARY" not in shim_src
+    # ...and re-exports the canonical skill script's objects (loaded from the skill folder in a checkout).
+    assert Path(shim.IMPL_FILE).resolve() == SKILL_AUDIT.resolve()
+    for name in ("audit_workspace", "render_markdown", "render_html", "main", "list_scope_candidates"):
+        assert getattr(shim, name).__module__ == "memd._audit_workspace", name
+    assert audit_workspace is shim.audit_workspace and audit_main is shim.main
+    assert {"SCHEMA_VERSION", "GLOSSARY", "Finding", "Recommendation"} <= set(shim.__all__)
+    assert "json" not in shim.__all__ and "dataclass" not in shim.__all__
+
+    # Built wheels get the same file as memd/_audit_workspace.py.
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    force = pyproject["tool"]["hatch"]["build"]["targets"]["wheel"]["force-include"]
+    assert force == {"skills/memory-audit/scripts/audit_workspace.py": "memd/_audit_workspace.py"}
+
+
+def test_audit_skill_script_stdlib_only():
+    """skills/memory-audit/scripts/audit_workspace.py imports only the standard library and runs under -I."""
+    import ast
+
+    tree = ast.parse(SKILL_AUDIT.read_text(encoding="utf-8"))
+    imported = {
+        (a.name if isinstance(n, ast.Import) else (n.module or "")).split(".")[0]
+        for n in ast.walk(tree)
+        if isinstance(n, (ast.Import, ast.ImportFrom))
+        for a in (n.names if isinstance(n, ast.Import) else [n])
+    }
+    assert imported <= set(sys.stdlib_module_names) | {"__future__"}, imported
 
     # Must run cleanly with -I (isolated Python stdlib only, no site-packages, no memd import)
     proc = subprocess.run(

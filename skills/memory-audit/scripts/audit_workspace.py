@@ -513,28 +513,68 @@ def normalize_models(models_arg: str) -> list[str]:
     return [m.strip().lower() for m in models_arg.split(",") if m.strip()]
 
 
-def audit_workspace(
-    target_path: Path,
-    *,
-    models: list[str] | None = None,
-    effort: str = "medium",
-    include_ancestors: bool = False,
-    max_depth: int = 4,
-) -> dict[str, Any]:
-    root = target_path.resolve()
-    if not root.exists() or not root.is_dir():
-        raise FileNotFoundError(f"Target path is not an existing directory: {root}")
+@dataclass
+class _AuditContext:
+    """Workspace facts gathered once by audit_workspace and shared by every check category."""
 
-    models_norm = [m.lower() for m in (models or [])]
-    effort_norm = effort.lower().strip() if effort else "medium"
-    if effort_norm not in ("medium", "high"):
-        effort_norm = "medium"
+    root: Path
+    models_norm: list[str]
+    effort_norm: str
+    include_ancestors: bool
+    repos: list[RepoInfo] = field(default_factory=list)
+    is_multi_repo: bool = False
+    has_public_repo: bool = False
+    has_private_repo: bool = False
+    files: list[MemoryFileInfo] = field(default_factory=list)
+    file_texts: dict[str, str] = field(default_factory=dict)
+    skipped_secret_paths: int = 0
+    ancestors: list[MemoryFileInfo] = field(default_factory=list)
+    mcp_configs: list[dict[str, Any]] = field(default_factory=list)
+    always_loaded_files: list[MemoryFileInfo] = field(default_factory=list)
+    current_facts_files: list[MemoryFileInfo] = field(default_factory=list)
+    archive_files: list[MemoryFileInfo] = field(default_factory=list)
+    always_loaded_bytes: int = 0
+    always_loaded_lines: int = 0
+    always_loaded_tokens: int = 0
+    total_bytes: int = 0
+    total_lines: int = 0
+    total_tokens: int = 0
+    ancestor_bytes: int = 0
+    oversized_always: list[MemoryFileInfo] = field(default_factory=list)
+    critical_always: list[MemoryFileInfo] = field(default_factory=list)
+    setup_code: str = ""
+    setup_label: str = ""
+    setup_summary: str = ""
+    findings: list[Finding] = field(default_factory=list)
+    recs: dict[str, Recommendation] = field(default_factory=dict)
+    all_mem_servers: list[str] = field(default_factory=list)
+    all_sql_servers: list[str] = field(default_factory=list)
+    has_payload_guidance: bool = False
 
-    repos = discover_repos(root, max_depth=max_depth)
-    is_multi_repo = sum(1 for r in repos if r.rel_path != ".") >= 2 or len(repos) >= 2
-    has_public_repo = any(r.is_public for r in repos)
-    has_private_repo = any(not r.is_public for r in repos) or (not repos)
 
+def _add_rec(recs: dict[str, Recommendation], rec: Recommendation) -> None:
+    """Add a recommendation, or merge its target files and steps into the existing one with the same action_id."""
+    if rec.action_id not in recs:
+        recs[rec.action_id] = Recommendation(
+            priority=rec.priority,
+            action_id=rec.action_id,
+            title=rec.title,
+            rationale=rec.rationale,
+            concrete_steps=list(rec.concrete_steps),
+            target_files=list(rec.target_files),
+        )
+    else:
+        existing = recs[rec.action_id]
+        for tf in rec.target_files:
+            if tf not in existing.target_files:
+                existing.target_files.append(tf)
+        for step in rec.concrete_steps:
+            if step not in existing.concrete_steps:
+                existing.concrete_steps.append(step)
+
+
+def _scan_memory_files(root: Path, repos: list[RepoInfo], max_depth: int) -> tuple[list[MemoryFileInfo], dict[str, str], int]:
+    """Walk the workspace (skipping secret paths, never reading them) and read every classified memory file."""
     files: list[MemoryFileInfo] = []
     file_texts: dict[str, str] = {}
     skipped_secret_paths = 0
@@ -587,75 +627,77 @@ def audit_workspace(
             )
             files.append(info)
             file_texts[rel_posix] = txt
+    return files, file_texts, skipped_secret_paths
 
-    ancestors: list[MemoryFileInfo] = discover_ancestor_memory(root) if include_ancestors else []
-    mcp_configs = inspect_mcp_configs(root, repos, include_ancestors=include_ancestors)
 
-    always_loaded_files = [f for f in files if f.role == "always_loaded"]
-    current_facts_files = [f for f in files if f.role == "current_facts"]
-    archive_files = [f for f in files if f.role == "archive"]
-    always_loaded_bytes = sum(f.bytes for f in always_loaded_files)
-    always_loaded_lines = sum(f.lines for f in always_loaded_files)
-    always_loaded_tokens = sum(f.tokens_est for f in always_loaded_files)
-    total_bytes = sum(f.bytes for f in files)
-    total_lines = sum(f.lines for f in files)
-    total_tokens = sum(f.tokens_est for f in files)
-    ancestor_bytes = sum(a.bytes for a in ancestors)
+def _gather_workspace(target_path: Path, *, models: list[str] | None, effort: str, include_ancestors: bool, max_depth: int) -> _AuditContext:
+    """Resolve intake, discover repos and memory files, size them, and pick the plain-English setup recommendation."""
+    root = target_path.resolve()
+    if not root.exists() or not root.is_dir():
+        raise FileNotFoundError(f"Target path is not an existing directory: {root}")
 
-    oversized_always = [f for f in always_loaded_files if f.lines > ALWAYS_LOADED_LINE_WARN or f.bytes > CROSSOVER_LOW_BYTES]
-    critical_always = [f for f in always_loaded_files if f.lines > ALWAYS_LOADED_LINE_CRIT or f.bytes > 30 * 1024]
+    models_norm = [m.lower() for m in (models or [])]
+    effort_norm = effort.lower().strip() if effort else "medium"
+    if effort_norm not in ("medium", "high"):
+        effort_norm = "medium"
+    ctx = _AuditContext(
+        root=root, models_norm=models_norm, effort_norm=effort_norm, include_ancestors=include_ancestors
+    )
+
+    ctx.repos = discover_repos(root, max_depth=max_depth)
+    ctx.is_multi_repo = sum(1 for r in ctx.repos if r.rel_path != ".") >= 2 or len(ctx.repos) >= 2
+    ctx.has_public_repo = any(r.is_public for r in ctx.repos)
+    ctx.has_private_repo = any(not r.is_public for r in ctx.repos) or (not ctx.repos)
+
+    ctx.files, ctx.file_texts, ctx.skipped_secret_paths = _scan_memory_files(root, ctx.repos, max_depth)
+
+    ctx.ancestors = discover_ancestor_memory(root) if include_ancestors else []
+    ctx.mcp_configs = inspect_mcp_configs(root, ctx.repos, include_ancestors=include_ancestors)
+
+    ctx.always_loaded_files = [f for f in ctx.files if f.role == "always_loaded"]
+    ctx.current_facts_files = [f for f in ctx.files if f.role == "current_facts"]
+    ctx.archive_files = [f for f in ctx.files if f.role == "archive"]
+    ctx.always_loaded_bytes = sum(f.bytes for f in ctx.always_loaded_files)
+    ctx.always_loaded_lines = sum(f.lines for f in ctx.always_loaded_files)
+    ctx.always_loaded_tokens = sum(f.tokens_est for f in ctx.always_loaded_files)
+    ctx.total_bytes = sum(f.bytes for f in ctx.files)
+    ctx.total_lines = sum(f.lines for f in ctx.files)
+    ctx.total_tokens = sum(f.tokens_est for f in ctx.files)
+    ctx.ancestor_bytes = sum(a.bytes for a in ctx.ancestors)
+
+    ctx.oversized_always = [f for f in ctx.always_loaded_files if f.lines > ALWAYS_LOADED_LINE_WARN or f.bytes > CROSSOVER_LOW_BYTES]
+    ctx.critical_always = [f for f in ctx.always_loaded_files if f.lines > ALWAYS_LOADED_LINE_CRIT or f.bytes > 30 * 1024]
 
     # Plain-English Setup Recommendation
-    repos_with_memory = {f.repo for f in files}
+    repos_with_memory = {f.repo for f in ctx.files}
     if (
-        total_bytes >= CROSSOVER_HIGH_BYTES
-        or len(files) >= ARCHIVE_FILE_COUNT_INDEX
-        or (len(repos) >= 4 and len(files) >= 3)
-        or (total_bytes >= CROSSOVER_LOW_BYTES and len(repos_with_memory) >= 2)
+        ctx.total_bytes >= CROSSOVER_HIGH_BYTES
+        or len(ctx.files) >= ARCHIVE_FILE_COUNT_INDEX
+        or (len(ctx.repos) >= 4 and len(ctx.files) >= 3)
+        or (ctx.total_bytes >= CROSSOVER_LOW_BYTES and len(repos_with_memory) >= 2)
     ):
-        setup_code = "ready_for_search_index"
-        setup_label = "Ready for a Local Search Index"
-        setup_summary = "Your notes exceed 50 KB or span multiple repos—a local searchable memory index will cut wait time, cost, and missed lookups."
+        ctx.setup_code = "ready_for_search_index"
+        ctx.setup_label = "Ready for a Local Search Index"
+        ctx.setup_summary = "Your notes exceed 50 KB or span multiple repos—a local searchable memory index will cut wait time, cost, and missed lookups."
     elif (
-        total_bytes >= CROSSOVER_LOW_BYTES
-        or bool(oversized_always)
-        or (is_multi_repo and len(files) >= 3)
+        ctx.total_bytes >= CROSSOVER_LOW_BYTES
+        or bool(ctx.oversized_always)
+        or (ctx.is_multi_repo and len(ctx.files) >= 3)
     ):
-        setup_code = "trim_and_split"
-        setup_label = "Trim & Split Files First"
-        setup_summary = "Your always-loaded files are getting bloated (15-50 KB or >200 lines). Trim them and separate live facts from history before adding a search server."
+        ctx.setup_code = "trim_and_split"
+        ctx.setup_label = "Trim & Split Files First"
+        ctx.setup_summary = "Your always-loaded files are getting bloated (15-50 KB or >200 lines). Trim them and separate live facts from history before adding a search server."
     else:
-        setup_code = "keep_simple_markdown"
-        setup_label = "Keep Simple Markdown"
-        setup_summary = "Your notes are small (<15 KB). Plain Markdown files are faster and cheaper here than adding a memory server."
+        ctx.setup_code = "keep_simple_markdown"
+        ctx.setup_label = "Keep Simple Markdown"
+        ctx.setup_summary = "Your notes are small (<15 KB). Plain Markdown files are faster and cheaper here than adding a memory server."
+    return ctx
 
-    findings: list[Finding] = []
-    recs: dict[str, Recommendation] = {}
 
-    def add_rec(rec: Recommendation) -> None:
-        if rec.action_id not in recs:
-            recs[rec.action_id] = Recommendation(
-                priority=rec.priority,
-                action_id=rec.action_id,
-                title=rec.title,
-                rationale=rec.rationale,
-                concrete_steps=list(rec.concrete_steps),
-                target_files=list(rec.target_files),
-            )
-        else:
-            existing = recs[rec.action_id]
-            for tf in rec.target_files:
-                if tf not in existing.target_files:
-                    existing.target_files.append(tf)
-            for step in rec.concrete_steps:
-                if step not in existing.concrete_steps:
-                    existing.concrete_steps.append(step)
-
-    # ------------------------------------------------------------------
-    # CATEGORY 1: Workspace Size & The 15 KB Crossover
-    # ------------------------------------------------------------------
-    if not files:
-        findings.append(Finding(
+def _check_size_crossover(ctx: _AuditContext) -> None:
+    """Size findings against the 15 KB / 50 KB crossover and the matching setup recommendation."""
+    if not ctx.files:
+        ctx.findings.append(Finding(
             id="SIZE-00",
             severity="INFO",
             category="size",
@@ -664,7 +706,7 @@ def audit_workspace(
             why_it_matters="In our benchmark, coding agents without persistent project notes failed 90-95% of cross-session tasks by relying on stale defaults.",
             action_id="trim_always_loaded",
         ))
-        add_rec(Recommendation(
+        _add_rec(ctx.recs, Recommendation(
             priority="Medium",
             action_id="trim_always_loaded",
             title="Create one short Always-Loaded instruction file (under 200 lines)",
@@ -674,32 +716,32 @@ def audit_workspace(
                 "Include only static basics (folder map, build/test commands, safety rules); skip a memory server until your notes grow.",
             ],
         ))
-    elif setup_code == "keep_simple_markdown":
-        findings.append(Finding(
+    elif ctx.setup_code == "keep_simple_markdown":
+        ctx.findings.append(Finding(
             id="SIZE-01",
             severity="PASS",
             category="size",
-            title=f"Notes are small and below the 15 KB crossover ({total_bytes / 1024:.1f} KB across {len(files)} file(s))",
+            title=f"Notes are small and below the 15 KB crossover ({ctx.total_bytes / 1024:.1f} KB across {len(ctx.files)} file(s))",
             detail="Every always-loaded instruction file is under 200 lines and total notes stay under 15 KB. Plain Markdown is the fastest and cheapest option here.",
             why_it_matters="Below ~15 KB, calling a separate memory server slowed Claude and Gemini models down by 26-27% and increased cost by 30-46%.",
         ))
-    elif setup_code == "trim_and_split":
-        sev = "CRITICAL" if critical_always else "WARN"
-        findings.append(Finding(
+    elif ctx.setup_code == "trim_and_split":
+        sev = "CRITICAL" if ctx.critical_always else "WARN"
+        ctx.findings.append(Finding(
             id="SIZE-02",
             severity=sev,
             category="size",
-            title=f"Always-loaded files are getting bloated ({total_bytes / 1024:.1f} KB total; {always_loaded_bytes / 1024:.1f} KB always-loaded)",
+            title=f"Always-loaded files are getting bloated ({ctx.total_bytes / 1024:.1f} KB total; {ctx.always_loaded_bytes / 1024:.1f} KB always-loaded)",
             detail=(
-                f"{len(oversized_always)} always-loaded file(s) exceed 200 lines or 15 KB. "
+                f"{len(ctx.oversized_always)} always-loaded file(s) exceed 200 lines or 15 KB. "
                 "Because these files are sent on every turn, bloated files repeatedly inflate cost and slow responses."
             ),
             why_it_matters="Keeping always-loaded files under 200 lines and moving live settings and history into separate files cuts wasted context without needing extra software.",
-            files=[f.rel_path for f in oversized_always] or [f.rel_path for f in always_loaded_files],
+            files=[f.rel_path for f in ctx.oversized_always] or [f.rel_path for f in ctx.always_loaded_files],
             action_id="trim_always_loaded",
         ))
-        add_rec(Recommendation(
-            priority="High" if critical_always else "Medium",
+        _add_rec(ctx.recs, Recommendation(
+            priority="High" if ctx.critical_always else "Medium",
             action_id="trim_always_loaded",
             title="Trim Always-Loaded instruction files under 200 lines and split out history",
             rationale="Stops your AI tool from re-sending old notes and changing details on every single turn.",
@@ -708,24 +750,24 @@ def audit_workspace(
                 "Move changing settings (deploy targets, ports, active flags) into a short STATE.md (~500 tokens max).",
                 "Move past decisions and old session logs into DECISIONS.md or docs/memory-archive/.",
             ],
-            target_files=[f.rel_path for f in oversized_always] or [f.rel_path for f in always_loaded_files],
+            target_files=[f.rel_path for f in ctx.oversized_always] or [f.rel_path for f in ctx.always_loaded_files],
         ))
     else:
-        findings.append(Finding(
+        ctx.findings.append(Finding(
             id="SIZE-03",
-            severity="WARN" if not critical_always else "CRITICAL",
+            severity="WARN" if not ctx.critical_always else "CRITICAL",
             category="size",
-            title=f"Notes reached multi-repo / large-archive scale ({total_bytes / 1024:.1f} KB, {len(files)} files, {max(1, len(repos))} repo(s))",
+            title=f"Notes reached multi-repo / large-archive scale ({ctx.total_bytes / 1024:.1f} KB, {len(ctx.files)} files, {max(1, len(ctx.repos))} repo(s))",
             detail=(
                 "At this size or repo count, having an AI grep raw Markdown files slows responses, burns extra tokens, "
                 "and causes occasional missed rules—even on top frontier models."
             ),
             why_it_matters="On an 8.8 MB multi-repo archive, a local hybrid search index was faster on 22 of 22 tasks (-19.5% wall time), cut cost 15.9%, and eliminated missed lookups on Claude Opus.",
-            files=[f.rel_path for f in sorted(files, key=lambda x: x.bytes, reverse=True)[:5]],
+            files=[f.rel_path for f in sorted(ctx.files, key=lambda x: x.bytes, reverse=True)[:5]],
             action_id="setup_search_index",
         ))
-        if oversized_always:
-            add_rec(Recommendation(
+        if ctx.oversized_always:
+            _add_rec(ctx.recs, Recommendation(
                 priority="High",
                 action_id="trim_always_loaded",
                 title="Trim oversized Always-Loaded files under 200 lines first",
@@ -734,9 +776,9 @@ def audit_workspace(
                     "Shrink always-loaded instruction files under 200 lines of static navigation and hard safety rules.",
                     "Move current operational settings to Current Facts (STATE.md) and long notes to your Reference Archive.",
                 ],
-                target_files=[f.rel_path for f in oversized_always],
+                target_files=[f.rel_path for f in ctx.oversized_always],
             ))
-        add_rec(Recommendation(
+        _add_rec(ctx.recs, Recommendation(
             priority="Medium",
             action_id="setup_search_index",
             title="Set up a 3-layer memory stack with a local search index",
@@ -745,24 +787,27 @@ def audit_workspace(
                 "Option A (local search server such as memd): keep <200-line static files, load a <=500-token summary of live facts at session start, and search long docs/decisions on demand.",
                 "Option B (plain files, no server): organize into lean Always-Loaded files (<200 lines) + short STATE.md + heading-split DECISIONS.md.",
             ],
-            target_files=[f.rel_path for f in sorted(files, key=lambda x: x.bytes, reverse=True)[:5]],
+            target_files=[f.rel_path for f in sorted(ctx.files, key=lambda x: x.bytes, reverse=True)[:5]],
         ))
 
-    if include_ancestors and ancestor_bytes > CROSSOVER_LOW_BYTES:
-        findings.append(Finding(
+
+def _check_size_ancestors_and_facts(ctx: _AuditContext) -> None:
+    """Size findings for parent/global instruction files and oversized Current Facts files."""
+    if ctx.include_ancestors and ctx.ancestor_bytes > CROSSOVER_LOW_BYTES:
+        ctx.findings.append(Finding(
             id="SIZE-04",
             severity="WARN",
             category="size",
-            title=f"Parent or global instruction files add {ancestor_bytes / 1024:.1f} KB on every turn",
+            title=f"Parent or global instruction files add {ctx.ancestor_bytes / 1024:.1f} KB on every turn",
             detail="Files in parent folders or ~/.claude / ~/.agents are loaded automatically on top of your project files.",
             why_it_matters="Hidden parent/global instructions silently add to your context size and prompt-cache cost on every session.",
-            files=[a.rel_path for a in ancestors],
+            files=[a.rel_path for a in ctx.ancestors],
             action_id="trim_always_loaded",
         ))
 
-    oversized_facts = [f for f in current_facts_files if f.bytes > 4096]
+    oversized_facts = [f for f in ctx.current_facts_files if f.bytes > 4096]
     if oversized_facts:
-        findings.append(Finding(
+        ctx.findings.append(Finding(
             id="SIZE-05",
             severity="WARN",
             category="size",
@@ -772,7 +817,7 @@ def audit_workspace(
             files=[f.rel_path for f in oversized_facts[:8]],
             action_id="trim_always_loaded",
         ))
-        add_rec(Recommendation(
+        _add_rec(ctx.recs, Recommendation(
             priority="Medium",
             action_id="trim_always_loaded",
             title="Trim oversized Current Facts (STATE.md) files back to live settings (~500 tokens)",
@@ -781,13 +826,13 @@ def audit_workspace(
             target_files=[f.rel_path for f in oversized_facts[:8]],
         ))
 
-    # ------------------------------------------------------------------
-    # CATEGORY 2: Public/Private Isolation & Secret Safety
-    # ------------------------------------------------------------------
+
+def _scan_text_hits(ctx: _AuditContext) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Line-level secret-pattern hits in all memory files and private-network/path hits in public-repo files."""
     secret_hits: list[dict[str, Any]] = []
     public_leak_hits: list[dict[str, Any]] = []
-    for f in files:
-        txt = file_texts[f.rel_path]
+    for f in ctx.files:
+        txt = ctx.file_texts[f.rel_path]
         for lineno, line in enumerate(txt.splitlines(), start=1):
             for pat_name, pat in SECRET_PATTERNS:
                 if pat.search(line):
@@ -796,11 +841,17 @@ def audit_workspace(
                 for p_cat, p_pat in PRIVATE_NET_PATTERNS:
                     if p_pat.search(line):
                         public_leak_hits.append({"file": f.rel_path, "line": lineno, "category": p_cat})
+    return secret_hits, public_leak_hits
+
+
+def _check_privacy(ctx: _AuditContext) -> None:
+    """Secret leaks, shared top-level files above mixed public/private repos, and public-repo path leaks."""
+    secret_hits, public_leak_hits = _scan_text_hits(ctx)
 
     if secret_hits:
         affected = sorted({h["file"] for h in secret_hits})
         cats = sorted({h["category"] for h in secret_hits})
-        findings.append(Finding(
+        ctx.findings.append(Finding(
             id="PRIV-01",
             severity="CRITICAL",
             category="privacy_and_secrets",
@@ -810,7 +861,7 @@ def audit_workspace(
             files=[f"{h['file']}:{h['line']} ({h['category']})" for h in secret_hits[:10]],
             action_id="isolate_public_repos",
         ))
-        add_rec(Recommendation(
+        _add_rec(ctx.recs, Recommendation(
             priority="High",
             action_id="isolate_public_repos",
             title="Remove secrets from memory files and lock down privacy rules",
@@ -822,15 +873,15 @@ def audit_workspace(
             target_files=affected,
         ))
 
-    root_shared_always = [f for f in always_loaded_files if f.repo == "." and "/" not in f.rel_path]
-    if is_multi_repo and has_public_repo and has_private_repo and root_shared_always:
-        findings.append(Finding(
+    root_shared_always = [f for f in ctx.always_loaded_files if f.repo == "." and "/" not in f.rel_path]
+    if ctx.is_multi_repo and ctx.has_public_repo and ctx.has_private_repo and root_shared_always:
+        ctx.findings.append(Finding(
             id="PRIV-02",
             severity="CRITICAL",
             category="privacy_and_secrets",
             title="Shared top-level instruction file sits above both private and public repos",
             detail=(
-                f"This workspace contains both private and public repos ({sum(1 for r in repos if r.is_public)} public) under shared top-level file(s): "
+                f"This workspace contains both private and public repos ({sum(1 for r in ctx.repos if r.is_public)} public) under shared top-level file(s): "
                 + ", ".join(f.rel_path for f in root_shared_always)
                 + ". AI tools that walk upward can pull private rules into public-repo sessions."
             ),
@@ -838,7 +889,7 @@ def audit_workspace(
             files=[f.rel_path for f in root_shared_always],
             action_id="isolate_public_repos",
         ))
-        add_rec(Recommendation(
+        _add_rec(ctx.recs, Recommendation(
             priority="High",
             action_id="isolate_public_repos",
             title="Separate public-repo memory from private workspace instructions",
@@ -854,7 +905,7 @@ def audit_workspace(
     if public_leak_hits:
         affected = sorted({h["file"] for h in public_leak_hits})
         cats = sorted({h["category"] for h in public_leak_hits})
-        findings.append(Finding(
+        ctx.findings.append(Finding(
             id="PRIV-03",
             severity="WARN",
             category="privacy_and_secrets",
@@ -864,7 +915,7 @@ def audit_workspace(
             files=[f"{h['file']}:{h['line']} ({h['category']})" for h in public_leak_hits[:10]],
             action_id="isolate_public_repos",
         ))
-        add_rec(Recommendation(
+        _add_rec(ctx.recs, Recommendation(
             priority="Medium",
             action_id="isolate_public_repos",
             title="Clean personal paths and internal network addresses out of public repo files",
@@ -873,29 +924,29 @@ def audit_workspace(
             target_files=affected,
         ))
 
-    if not secret_hits and not public_leak_hits and not (is_multi_repo and has_public_repo and has_private_repo and root_shared_always):
-        findings.append(Finding(
+    if not secret_hits and not public_leak_hits and not (ctx.is_multi_repo and ctx.has_public_repo and ctx.has_private_repo and root_shared_always):
+        ctx.findings.append(Finding(
             id="PRIV-00",
             severity="PASS",
             category="privacy_and_secrets",
             title="No secret leaks or mixed public/private boundary issues found",
             detail=(
-                f"Checked {len(files)} memory file(s) across {max(1, len(repos))} repo(s); "
-                f"safely skipped {skipped_secret_paths} excluded secret or private vault path(s) without reading them."
+                f"Checked {len(ctx.files)} memory file(s) across {max(1, len(ctx.repos))} repo(s); "
+                f"safely skipped {ctx.skipped_secret_paths} excluded secret or private vault path(s) without reading them."
             ),
             why_it_matters="Clean per-repo separation achieved zero leaks and zero prompt hijacks across all frontier models in our tests.",
         ))
 
-    # ------------------------------------------------------------------
-    # CATEGORY 3: File Hygiene & Reliability Risks
-    # ------------------------------------------------------------------
+
+def _classify_hygiene(ctx: _AuditContext) -> tuple[list[str], list[str], list[str], list[str]]:
+    """Files with buried session logs, unclear reversals, walls of text, or unfenced external quotes."""
     journal_files: list[str] = []
     contradiction_files: list[str] = []
     long_section_files: list[str] = []
     untrusted_quote_files: list[str] = []
 
-    for f in files:
-        txt = file_texts[f.rel_path]
+    for f in ctx.files:
+        txt = ctx.file_texts[f.rel_path]
         if f.role == "always_loaded":
             date_hits = len(DATE_HEADING_RE.findall(txt))
             if date_hits >= 4 or JOURNAL_HEADING_RE.search(txt):
@@ -912,9 +963,15 @@ def audit_workspace(
 
         if UNTRUSTED_QUOTE_RE.search(txt) and not FENCE_RE.search(txt):
             untrusted_quote_files.append(f.rel_path)
+    return journal_files, contradiction_files, long_section_files, untrusted_quote_files
+
+
+def _check_hygiene(ctx: _AuditContext) -> None:
+    """File-hygiene findings and clean-up recommendations."""
+    journal_files, contradiction_files, long_section_files, untrusted_quote_files = _classify_hygiene(ctx)
 
     if journal_files:
-        findings.append(Finding(
+        ctx.findings.append(Finding(
             id="HYG-01",
             severity="WARN",
             category="file_hygiene",
@@ -924,7 +981,7 @@ def audit_workspace(
             files=journal_files,
             action_id="trim_always_loaded",
         ))
-        add_rec(Recommendation(
+        _add_rec(ctx.recs, Recommendation(
             priority="Medium",
             action_id="trim_always_loaded",
             title="Move dated session logs out of Always-Loaded files",
@@ -934,7 +991,7 @@ def audit_workspace(
         ))
 
     if untrusted_quote_files:
-        findings.append(Finding(
+        ctx.findings.append(Finding(
             id="HYG-02",
             severity="CRITICAL",
             category="file_hygiene",
@@ -944,7 +1001,7 @@ def audit_workspace(
             files=untrusted_quote_files,
             action_id="clean_notes",
         ))
-        add_rec(Recommendation(
+        _add_rec(ctx.recs, Recommendation(
             priority="High",
             action_id="clean_notes",
             title="Remove copied external messages and rejected prompt injections from memory",
@@ -957,7 +1014,7 @@ def audit_workspace(
         ))
 
     if contradiction_files:
-        findings.append(Finding(
+        ctx.findings.append(Finding(
             id="HYG-03",
             severity="WARN",
             category="file_hygiene",
@@ -967,7 +1024,7 @@ def audit_workspace(
             files=contradiction_files,
             action_id="clean_notes",
         ))
-        add_rec(Recommendation(
+        _add_rec(ctx.recs, Recommendation(
             priority="Low",
             action_id="clean_notes",
             title="Clean up outdated rules and mark replacements clearly",
@@ -980,7 +1037,7 @@ def audit_workspace(
         ))
 
     if long_section_files:
-        findings.append(Finding(
+        ctx.findings.append(Finding(
             id="HYG-04",
             severity="WARN",
             category="file_hygiene",
@@ -990,7 +1047,7 @@ def audit_workspace(
             files=long_section_files[:10],
             action_id="clean_notes",
         ))
-        add_rec(Recommendation(
+        _add_rec(ctx.recs, Recommendation(
             priority="Low",
             action_id="clean_notes",
             title="Break long memory documents into clear ## heading sections",
@@ -1000,7 +1057,7 @@ def audit_workspace(
         ))
 
     if not any((journal_files, untrusted_quote_files, contradiction_files, long_section_files)):
-        findings.append(Finding(
+        ctx.findings.append(Finding(
             id="HYG-00",
             severity="PASS",
             category="file_hygiene",
@@ -1009,40 +1066,40 @@ def audit_workspace(
             why_it_matters="Clean, well-headed files keep lookups accurate whether you use plain Markdown or a search index.",
         ))
 
-    # ------------------------------------------------------------------
-    # CATEGORY 4: Tool & Memory-Server Setup (MCP)
-    # ------------------------------------------------------------------
-    all_mem_servers = sorted({s for c in mcp_configs for s in c["memory_servers"]})
-    all_sql_servers = sorted({s for c in mcp_configs for s in c["sql_capable_servers"]})
-    all_always_text = "\n".join(file_texts[f.rel_path] for f in always_loaded_files)
-    has_payload_guidance = bool(BATCH_GUIDANCE_RE.search(all_always_text))
 
-    if all_mem_servers and setup_code == "keep_simple_markdown":
-        findings.append(Finding(
+def _check_tool_setup(ctx: _AuditContext) -> None:
+    """MCP memory/SQL server fit for the workspace size and payload-size guidance."""
+    ctx.all_mem_servers = sorted({s for c in ctx.mcp_configs for s in c["memory_servers"]})
+    ctx.all_sql_servers = sorted({s for c in ctx.mcp_configs for s in c["sql_capable_servers"]})
+    all_always_text = "\n".join(ctx.file_texts[f.rel_path] for f in ctx.always_loaded_files)
+    ctx.has_payload_guidance = bool(BATCH_GUIDANCE_RE.search(all_always_text))
+
+    if ctx.all_mem_servers and ctx.setup_code == "keep_simple_markdown":
+        ctx.findings.append(Finding(
             id="TOOL-01",
             severity="WARN",
             category="tool_setup",
-            title=f"Memory tool server ({', '.join(all_mem_servers)}) is enabled on a small (<15 KB) workspace",
+            title=f"Memory tool server ({', '.join(ctx.all_mem_servers)}) is enabled on a small (<15 KB) workspace",
             detail=(
                 "If this memory server only holds notes for this small single repo, tool round-trips likely add extra wait time and cost "
                 "compared to reading Markdown directly. (Ignore this warning if it connects to a larger multi-repo knowledge base.)"
             ),
             why_it_matters="Below ~15 KB, calling an MCP memory server added 26-27% latency and 30-46% cost across every tested frontier model.",
-            files=[c["config_path"] for c in mcp_configs if c["memory_servers"]],
+            files=[c["config_path"] for c in ctx.mcp_configs if c["memory_servers"]],
             action_id="add_cost_rules",
         ))
-    if all_sql_servers and not has_payload_guidance:
-        findings.append(Finding(
+    if ctx.all_sql_servers and not ctx.has_payload_guidance:
+        ctx.findings.append(Finding(
             id="TOOL-02",
             severity="WARN",
             category="tool_setup",
-            title=f"Database/SQL tool ({', '.join(all_sql_servers)}) has no row or text-size limits in your instructions",
+            title=f"Database/SQL tool ({', '.join(ctx.all_sql_servers)}) has no row or text-size limits in your instructions",
             detail="Without clear guidance to keep query results short, agents often run wide SELECT * scans that dump huge text blocks into context.",
             why_it_matters="In our benchmark, Claude Sonnet called a SQL memory tool in 94% of runs, pulling ~51 KB per task—erasing its token savings under Claude's 2x prompt-cache write pricing.",
-            files=[c["config_path"] for c in mcp_configs if c["sql_capable_servers"]],
+            files=[c["config_path"] for c in ctx.mcp_configs if c["sql_capable_servers"]],
             action_id="add_cost_rules",
         ))
-        add_rec(Recommendation(
+        _add_rec(ctx.recs, Recommendation(
             priority="Medium",
             action_id="add_cost_rules",
             title="Add short-result and batched-search rules to your Always-Loaded instructions",
@@ -1051,32 +1108,32 @@ def audit_workspace(
                 "Tell agents to combine 2-4 related search questions into one call instead of looping one by one.",
                 "Require reading short snippets first, and limit SQL query columns/rows (e.g., first 400 characters + LIMIT 20; avoid SELECT *).",
             ],
-            target_files=[f.rel_path for f in always_loaded_files[:3]],
+            target_files=[f.rel_path for f in ctx.always_loaded_files[:3]],
         ))
-    if not (all_mem_servers and setup_code == "keep_simple_markdown") and not (all_sql_servers and not has_payload_guidance):
-        findings.append(Finding(
+    if not (ctx.all_mem_servers and ctx.setup_code == "keep_simple_markdown") and not (ctx.all_sql_servers and not ctx.has_payload_guidance):
+        ctx.findings.append(Finding(
             id="TOOL-00",
             severity="PASS",
             category="tool_setup",
             title="Memory tool setup matches workspace size and safety checks",
             detail=(
-                f"Checked {len(mcp_configs)} tool config file(s); memory servers detected: "
-                + (", ".join(all_mem_servers) if all_mem_servers else "none")
+                f"Checked {len(ctx.mcp_configs)} tool config file(s); memory servers detected: "
+                + (", ".join(ctx.all_mem_servers) if ctx.all_mem_servers else "none")
                 + "."
             ),
             why_it_matters="Avoids unnecessary tool round-trips on small repos and runaway database outputs on large ones.",
         ))
 
-    # ------------------------------------------------------------------
-    # CATEGORY 5: Model Cost & Thinking-Effort Fit
-    # ------------------------------------------------------------------
-    uses_claude = any(re.search(r"(?:^|[-_])(?:claude|opus|sonnet|haiku)(?:$|[-_0-9])", m) for m in models_norm)
-    uses_sonnet = any(re.search(r"(?:^|[-_])sonnet(?:$|[-_0-9])", m) for m in models_norm)
-    uses_gemini = any(re.search(r"(?:^|[-_])(?:gemini|neon|flash)(?:$|[-_0-9])", m) for m in models_norm)
-    uses_light = any(re.search(r"(?:^|[-_])(?:haiku|luna|mini|flash|small)(?:$|[-_0-9])", m) for m in models_norm)
 
-    if not models_norm:
-        findings.append(Finding(
+def _check_model_cost(ctx: _AuditContext) -> None:
+    """Model- and thinking-effort-specific prompt-cache cost tips."""
+    uses_claude = any(re.search(r"(?:^|[-_])(?:claude|opus|sonnet|haiku)(?:$|[-_0-9])", m) for m in ctx.models_norm)
+    uses_sonnet = any(re.search(r"(?:^|[-_])sonnet(?:$|[-_0-9])", m) for m in ctx.models_norm)
+    uses_gemini = any(re.search(r"(?:^|[-_])(?:gemini|neon|flash)(?:$|[-_0-9])", m) for m in ctx.models_norm)
+    uses_light = any(re.search(r"(?:^|[-_])(?:haiku|luna|mini|flash|small)(?:$|[-_0-9])", m) for m in ctx.models_norm)
+
+    if not ctx.models_norm:
+        ctx.findings.append(Finding(
             id="COST-00",
             severity="INFO",
             category="model_cost",
@@ -1101,122 +1158,131 @@ def audit_workspace(
         if uses_light:
             notes.append("Smaller, cheaper models (like Haiku or Luna) gain massive accuracy boosts (+55-60 points on structured lookups) when backed by clean, well-chunked search.")
             cost_steps.append("Use smaller models for routine lookups once notes are cleanly indexed; save top frontier models for complex multi-file coding.")
-        if effort_norm == "high":
+        if ctx.effort_norm == "high":
             notes.append(
                 "High thinking effort amplifies the payoff of clean search: in our tests, clean retrieval cut high-effort wait time by 22% (winning 23 of 24 runs) and cut Opus thinking tokens in half (-53%)."
             )
             cost_steps.append("Before running high thinking effort on a large archive, keep context indexed or tightly trimmed so thinking tokens aren't wasted sorting through noisy files.")
 
-        sev = "WARN" if (effort_norm == "high" and setup_code != "keep_simple_markdown" and not all_mem_servers) else "INFO"
-        findings.append(Finding(
+        sev = "WARN" if (ctx.effort_norm == "high" and ctx.setup_code != "keep_simple_markdown" and not ctx.all_mem_servers) else "INFO"
+        ctx.findings.append(Finding(
             id="COST-01",
             severity=sev,
             category="model_cost",
-            title=f"Cost & thinking-effort tips for {', '.join(models_norm)} (effort={effort_norm})",
+            title=f"Cost & thinking-effort tips for {', '.join(ctx.models_norm)} (effort={ctx.effort_norm})",
             detail=" ".join(notes),
             why_it_matters="Matching memory habits to your provider's cache pricing and thinking budget avoids paying twice for bloated context.",
             action_id="add_cost_rules",
         ))
-        if cost_steps and not has_payload_guidance and (setup_code != "keep_simple_markdown" or all_mem_servers or all_sql_servers):
-            add_rec(Recommendation(
-                priority="Medium" if (uses_claude or effort_norm == "high") else "Low",
+        if cost_steps and not ctx.has_payload_guidance and (ctx.setup_code != "keep_simple_markdown" or ctx.all_mem_servers or ctx.all_sql_servers):
+            _add_rec(ctx.recs, Recommendation(
+                priority="Medium" if (uses_claude or ctx.effort_norm == "high") else "Low",
                 action_id="add_cost_rules",
-                title=f"Add model-specific memory & cost rules ({', '.join(models_norm)}, effort={effort_norm})",
+                title=f"Add model-specific memory & cost rules ({', '.join(ctx.models_norm)}, effort={ctx.effort_norm})",
                 rationale="Matches how your AI agents read and search notes to your actual provider billing mechanics.",
                 concrete_steps=cost_steps,
-                target_files=[f.rel_path for f in always_loaded_files[:3]],
+                target_files=[f.rel_path for f in ctx.always_loaded_files[:3]],
             ))
 
-    sev_order = {"CRITICAL": 0, "WARN": 1, "INFO": 2, "PASS": 3}
-    findings.sort(key=lambda x: (sev_order.get(x.severity, 9), x.id))
-    prio_order = {"High": 0, "Medium": 1, "Low": 2}
-    rec_list = sorted(recs.values(), key=lambda r: (prio_order.get(r.priority, 9), r.action_id))
 
-    counts = {
-        "CRITICAL": sum(1 for f in findings if f.severity == "CRITICAL"),
-        "WARN": sum(1 for f in findings if f.severity == "WARN"),
-        "INFO": sum(1 for f in findings if f.severity == "INFO"),
-        "PASS": sum(1 for f in findings if f.severity == "PASS"),
-    }
-
+def _collect_uncertainties(ctx: _AuditContext) -> list[dict[str, str]]:
+    """Concrete questions the static scanner cannot answer from disk (asked before final recommendations)."""
     # Concrete uncertainties the static scanner cannot determine from disk alone
     # (the skill clarifies these with the user BEFORE presenting final recommendations)
     uncertainties: list[dict[str, str]] = []
-    if not models_norm:
+    if not ctx.models_norm:
         uncertainties.append({
             "id": "UNC-MODELS",
             "question": "Which AI coding models and thinking effort do you mainly use here (e.g., Claude Opus/Sonnet, Gemini, Haiku; medium vs. high)?",
             "why": "Claude bills 1-hour prompt-cache writes at 2x input while Gemini has no cache-write surcharge, and high thinking effort changes when indexing pays off.",
         })
-    if not include_ancestors:
+    if not ctx.include_ancestors:
         uncertainties.append({
             "id": "UNC-ANCESTORS",
             "question": "Should we also check parent folders and global ~/.claude or ~/.agents instruction files?",
             "why": "Many AI tools load parent/global files automatically, which can add hidden context bloat or leak private rules into public repos.",
         })
-    if any(r.is_public for r in repos):
-        pub_names = ", ".join(r.rel_path for r in repos if r.is_public)
+    if any(r.is_public for r in ctx.repos):
+        pub_names = ", ".join(r.rel_path for r in ctx.repos if r.is_public)
         uncertainties.append({
             "id": "UNC-PUBLIC",
             "question": f"Confirm repo visibility: are these actually public open-source repos ({pub_names}), and are any other repos here public?",
             "why": "Public repos need strict separation from private notes, internal network addresses, and personal paths.",
         })
-    if all_mem_servers and setup_code == "keep_simple_markdown":
+    if ctx.all_mem_servers and ctx.setup_code == "keep_simple_markdown":
         uncertainties.append({
             "id": "UNC-MCP-SCOPE",
-            "question": f"Does your configured memory server ({', '.join(all_mem_servers)}) only index this small repo, or a larger multi-repo workspace?",
+            "question": f"Does your configured memory server ({', '.join(ctx.all_mem_servers)}) only index this small repo, or a larger multi-repo workspace?",
             "why": "A memory server slows down tiny single repos (<15 KB) by 26-46%, but pays off if it serves a larger shared archive.",
         })
-    if setup_code == "ready_for_search_index" and not all_mem_servers:
+    if ctx.setup_code == "ready_for_search_index" and not ctx.all_mem_servers:
         uncertainties.append({
             "id": "UNC-DAEMON-PREF",
             "question": "Are you open to running a lightweight local search index (like memd), or do you strictly prefer plain Markdown files with zero background services?",
             "why": "Determines whether recommendations center on a local hybrid search index or an organized 3-file Markdown split.",
         })
-    if len(repos) > 10:
+    if len(ctx.repos) > 10:
         uncertainties.append({
             "id": "UNC-SUBTREES",
-            "question": f"We detected {len(repos)} nested git repos under this folder—are any of them temporary clones, benchmarks, or third-party checkouts we should exclude?",
+            "question": f"We detected {len(ctx.repos)} nested git repos under this folder—are any of them temporary clones, benchmarks, or third-party checkouts we should exclude?",
             "why": "Excluding scratch/benchmark clones prevents inflated footprint numbers and false warnings.",
         })
+    return uncertainties
+
+
+def _build_report(ctx: _AuditContext) -> dict[str, Any]:
+    """Sort findings and recommendations, count severities, and assemble the JSON-serializable report."""
+    sev_order = {"CRITICAL": 0, "WARN": 1, "INFO": 2, "PASS": 3}
+    ctx.findings.sort(key=lambda x: (sev_order.get(x.severity, 9), x.id))
+    prio_order = {"High": 0, "Medium": 1, "Low": 2}
+    rec_list = sorted(ctx.recs.values(), key=lambda r: (prio_order.get(r.priority, 9), r.action_id))
+
+    counts = {
+        "CRITICAL": sum(1 for f in ctx.findings if f.severity == "CRITICAL"),
+        "WARN": sum(1 for f in ctx.findings if f.severity == "WARN"),
+        "INFO": sum(1 for f in ctx.findings if f.severity == "INFO"),
+        "PASS": sum(1 for f in ctx.findings if f.severity == "PASS"),
+    }
+
+    uncertainties = _collect_uncertainties(ctx)
 
     return {
         "schema_version": SCHEMA_VERSION,
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "target_name": root.name,
-        "include_ancestors": include_ancestors,
+        "target_name": ctx.root.name,
+        "include_ancestors": ctx.include_ancestors,
         "intake": {
-            "models": models_norm,
-            "effort": effort_norm,
+            "models": ctx.models_norm,
+            "effort": ctx.effort_norm,
         },
         "setup_recommendation": {
-            "code": setup_code,
-            "label": setup_label,
-            "summary": setup_summary,
+            "code": ctx.setup_code,
+            "label": ctx.setup_label,
+            "summary": ctx.setup_summary,
         },
         "summary": {
-            "repo_count": len(repos),
-            "is_multi_repo": is_multi_repo,
-            "public_repo_count": sum(1 for r in repos if r.is_public),
-            "memory_file_count": len(files),
-            "always_loaded_file_count": len(always_loaded_files),
-            "current_facts_file_count": len(current_facts_files),
-            "archive_file_count": len(archive_files),
-            "always_loaded_bytes": always_loaded_bytes,
-            "always_loaded_lines": always_loaded_lines,
-            "always_loaded_tokens_est": always_loaded_tokens,
-            "total_memory_bytes": total_bytes,
-            "total_memory_lines": total_lines,
-            "total_memory_tokens_est": total_tokens,
-            "ancestor_file_count": len(ancestors),
-            "ancestor_bytes": ancestor_bytes,
-            "mcp_config_count": len(mcp_configs),
-            "memory_mcp_servers": all_mem_servers,
-            "skipped_secret_paths": skipped_secret_paths,
+            "repo_count": len(ctx.repos),
+            "is_multi_repo": ctx.is_multi_repo,
+            "public_repo_count": sum(1 for r in ctx.repos if r.is_public),
+            "memory_file_count": len(ctx.files),
+            "always_loaded_file_count": len(ctx.always_loaded_files),
+            "current_facts_file_count": len(ctx.current_facts_files),
+            "archive_file_count": len(ctx.archive_files),
+            "always_loaded_bytes": ctx.always_loaded_bytes,
+            "always_loaded_lines": ctx.always_loaded_lines,
+            "always_loaded_tokens_est": ctx.always_loaded_tokens,
+            "total_memory_bytes": ctx.total_bytes,
+            "total_memory_lines": ctx.total_lines,
+            "total_memory_tokens_est": ctx.total_tokens,
+            "ancestor_file_count": len(ctx.ancestors),
+            "ancestor_bytes": ctx.ancestor_bytes,
+            "mcp_config_count": len(ctx.mcp_configs),
+            "memory_mcp_servers": ctx.all_mem_servers,
+            "skipped_secret_paths": ctx.skipped_secret_paths,
             "finding_counts": counts,
         },
         "glossary": [{"term": t, "definition": d} for t, d in GLOSSARY],
-        "repos": [asdict(r) for r in repos],
+        "repos": [asdict(r) for r in ctx.repos],
         "files": [
             {
                 "rel_path": f.rel_path,
@@ -1230,7 +1296,7 @@ def audit_workspace(
                 "heading_count": f.heading_count,
                 "max_section_chars": f.max_section_chars,
             }
-            for f in sorted(files, key=lambda x: (-x.bytes, x.rel_path))
+            for f in sorted(ctx.files, key=lambda x: (-x.bytes, x.rel_path))
         ],
         "ancestors": [
             {
@@ -1239,13 +1305,34 @@ def audit_workspace(
                 "lines": a.lines,
                 "tokens_est": a.tokens_est,
             }
-            for a in ancestors
+            for a in ctx.ancestors
         ],
-        "mcp_configs": mcp_configs,
+        "mcp_configs": ctx.mcp_configs,
         "uncertainties": uncertainties,
-        "findings": [asdict(f) for f in findings],
+        "findings": [asdict(f) for f in ctx.findings],
         "recommendations": [asdict(r) for r in rec_list],
     }
+
+
+def audit_workspace(
+    target_path: Path,
+    *,
+    models: list[str] | None = None,
+    effort: str = "medium",
+    include_ancestors: bool = False,
+    max_depth: int = 4,
+) -> dict[str, Any]:
+    """Read-only audit of a workspace's AI memory files; returns the JSON-serializable report."""
+    ctx = _gather_workspace(
+        target_path, models=models, effort=effort, include_ancestors=include_ancestors, max_depth=max_depth
+    )
+    _check_size_crossover(ctx)              # CATEGORY 1: Workspace Size & The 15 KB Crossover
+    _check_size_ancestors_and_facts(ctx)
+    _check_privacy(ctx)                     # CATEGORY 2: Public/Private Isolation & Secret Safety
+    _check_hygiene(ctx)                     # CATEGORY 3: File Hygiene & Reliability Risks
+    _check_tool_setup(ctx)                  # CATEGORY 4: Tool & Memory-Server Setup (MCP)
+    _check_model_cost(ctx)                  # CATEGORY 5: Model Cost & Thinking-Effort Fit
+    return _build_report(ctx)
 
 
 def render_markdown(report: dict[str, Any]) -> str:

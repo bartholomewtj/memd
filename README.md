@@ -2,28 +2,30 @@
 
 A local, zero-LLM memory daemon for coding agents, a workspace memory-audit skill, and the controlled research behind both.
 
-- **Daemon (`src/memd/`):** SQLite WAL + FTS5 (Porter and trigram) + local `int8` `bge-small-en-v1.5` vectors behind an MCP Streamable HTTP server on loopback. Search uses no LLM calls and runs in about 10 ms on the benchmark corpora.
+- **Daemon (`src/memd/`):** SQLite WAL + FTS5 (Porter and trigram) + local `int8` `bge-small-en-v1.5` vectors, fused and then reranked by a local INT8 ONNX cross-encoder (`Alibaba-NLP/gte-reranker-modernbert-base`), behind an MCP Streamable HTTP server on loopback. Search makes no LLM or API calls.
 - **Skill (`skills/memory-audit/`):** A stdlib-only, read-only scanner that tells you whether your `CLAUDE.md` / `AGENTS.md` / `CONTEXT.md` / memory-server setup is helping or slowing your agent down, with opt-in fixes.
-- **Evidence (`docs/study-archive/`):** Dated reports and raw JSON for every study: five synthetic benchmark worlds, retrieval hill-climbs v2.4 → v2.6, and a controlled bake-off against two other memory systems.
+- **Evidence (`docs/study-archive/`):** Dated reports and raw JSON for every study: five synthetic benchmark worlds, retrieval hill-climbs v2.4 → v2.9, and a controlled bake-off against two other memory systems.
 
-## Headline results (memd 0.2.6, untouched held-out splits)
+## Headline results (memd 0.2.9, untouched held-out splits)
 
-All numbers use one shared encoder (`Xenova/bge-small-en-v1.5`, int8), zero search-time LLMs, and a locked **70% quality / 20% token cost / 10% latency** rubric. Tuning was done on DEV splits only. Each candidate was evaluated once on held-out.
+Tuning was done on DEV splits only; each release was evaluated once on held-out data. The QA column uses a fixed 114-question held-out set answered by `gemini-4-neon` (high effort) reading memd's results.
 
-| Benchmark | memd 0.2.5 | **memd 0.2.6** |
+| Measure | memd 0.2.6 | **memd 0.2.9** |
 |---|---:|---:|
-| 6-suite held-out total | 83.45 | **84.33** |
-| Full 2,217-query + 21-probe total | 84.30 | **85.41** |
-| LoCoMo, real dates (829 Q) | 59.61 | **62.78** |
-| LongMemEval-S quality | 86.04 | **90.44** |
-| Negation quality | 93.50 | **96.75** |
-| World 4 adversarial multi-repo probes | 100 | **100** (0 leaks) |
-| Synthetic 11-scope workflow stress (40 probes) | 87.5% pass | **100% pass / 100% Hit@1** (0 leaks) |
-| Paired end-to-end QA with Claude Sonnet (34 trials)* | 19/34 | **24/34** |
+| Held-out 6-suite retrieval quality | 86.38 | **90.07** |
+| LoCoMo, real dates (829 Q), quality | 62.78 | **66.14** |
+| LongMemEval-S quality | 90.44 | **95.19** |
+| World 4 adversarial multi-repo probes | 100 (0 leaks) | **100** (0 leaks) |
+| Synthetic 11-scope workflow stress (40 probes) | 100% pass | **100% pass** (0 leaks) |
+| End-to-end QA, 114 held-out questions | 80/114 | **91/114** (+12 / −1, p = 0.0034) |
+| Mean result payload | 206.6 tokens | 251.5 tokens |
+| Effective search latency | 10.2 ms | 253 ms |
 
-\*Paired QA was measured on the v0.2.6 retrieval prototype that was then ported. The retrieval numbers above come from the shipped code.
+The quality gain is bought with latency: the cross-encoder made search about 25× slower, so the locked 70% quality / 20% token cost / 10% latency composite that the earlier hill-climbs optimised fell from 84.33 to 79.63. Start the daemon with `--no-reranker` (or `MEMD_RERANKER=0`) for the Stage-1-only path when latency matters more than recall.
 
-On the 5-suite held-out composite, memd 0.2.6 scores 83.12 at ~190 tokens per result payload. A hybrid MMS v12.7 baseline scores 67.44 at ~895 tokens. Negative results are reported too. A Round 4 candidate lifted LoCoMo to 64.27 but regressed LongMemEval-S, so it was rejected. See [`docs/study-archive/INDEX.md`](docs/study-archive/INDEX.md) and the [v2.6 scientific report](docs/study-archive/2026-12-09_v2.5-to-v2.6-retrieval-hillclimb/V2.6_SCIENTIFIC_REPORT.html).
+Against other systems (memd 0.2.5, same harness): on the 5-suite held-out composite memd scored 82.15 vs OMEGA 1.5.20's 68.07. On end-to-end conversational QA, Hindsight's write-time LLM fact extraction beat memd (84.0% vs 69.1%), at 47× memd's read latency, 7.1M tokens of ingestion and 4 retrieval leaks on 5 security probes (memd: 0; a small, memd-shaped probe set, so treat it as indicative).
+
+Negative results are reported too: a Round 4 candidate lifted LoCoMo but regressed LongMemEval-S and was rejected, and 0.2.8's QA gain over 0.2.7 was not significant (p = 0.375). See [`docs/study-archive/INDEX.md`](docs/study-archive/INDEX.md) and the [v2.5 → v2.9 progress report](docs/study-archive/2026-12-13_v2.8-to-v2.9-zero-model-hillclimb/V2.5_TO_V2.9_PROGRESS_REPORT.html).
 
 ## Quick start
 
@@ -31,12 +33,14 @@ Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/).
 
 ```bash
 uv sync --extra vectors --extra dev
-uv run python -m pytest                       # 57 tests
+uv run python -m pytest
 
 uv run mem init                               # create DB + admin key under MEMD_HOME
 uv run mem client my-agent --default-scope my-repo   # register an MCP client, writes <tokens-dir>/my-agent.token
 uv run mem daemon --vectors --port 8795       # loopback Streamable HTTP MCP server
 ```
+
+The first `--vectors` start downloads the `bge-small-en-v1.5` encoder and the cross-encoder's ONNX weights from Hugging Face into the local cache, and later starts load them from there. Add `--no-reranker` to skip the cross-encoder.
 
 Point a stdio MCP host (Claude Code, Codex, and others) at the bundled proxy. It verifies the daemon's `instance_id` before sending the bearer token:
 
@@ -67,6 +71,10 @@ Or copy `skills/memory-audit/` into `~/.claude/skills/` or `~/.agents/skills/` a
 ## Reproducing the benchmarks
 
 `benchmarks/` holds the synthetic world generators and graders (`acme-*` scopes, 100% synthetic). Retrieval studies used public LoCoMo and LongMemEval-S data, which is not redistributed here. The archived JSON in `docs/study-archive/*/data/` holds every reported number.
+
+## Development history
+
+This repository is a de-identified export of a private development repository, which also keeps raw experiment logs and run data that are not redistributed. Each release lands here as one export commit, so the history moves in release-sized steps; the study archive above records what changed between releases and why.
 
 ## License
 
