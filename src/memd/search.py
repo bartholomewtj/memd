@@ -4381,6 +4381,332 @@ def search_memory(
     )
 
 
+def _read_trust_clause(include_untrusted: bool) -> str:
+    """SQL trust filter for mem_read: agent/user only unless untrusted rows were asked for."""
+    return (
+        "trust IN ('external', 'agent_tainted', 'agent', 'user')"
+        if include_untrusted
+        else "trust IN ('agent', 'user')"
+    )
+
+
+def _fetch_read_anchor(
+    ro: sqlite3.Connection, ref: str, allowed_set: set[str], trust_clause: str
+) -> tuple[int, sqlite3.Row]:
+    """Parse a mem://<seq> ref and load its anchor row, refusing redacted, filtered or out-of-scope events."""
+    try:
+        target_seq = int(ref[6:])
+    except ValueError as exc:
+        raise MemdError("INVALID_REF", f"Invalid mem:// ref: {ref}") from exc
+
+    anchor = ro.execute(
+        f"""
+        SELECT seq, ts, scope, client_id, session_id, trust, kind, subject, tags,
+               source_uri, parent_seq, supersedes_seq, body
+        FROM events
+        WHERE seq = ? AND redacted_at IS NULL AND {trust_clause}
+        """,
+        (target_seq,),
+    ).fetchone()
+    if anchor is None or str(anchor["scope"]) not in allowed_set:
+        raise MemdError("NOT_FOUND", f"Event {ref} not found or inaccessible")
+    return target_seq, anchor
+
+
+def _fetch_anchor_neighbors(
+    ro: sqlite3.Connection,
+    anchor: sqlite3.Row,
+    target_seq: int,
+    scope_name: str,
+    trust_clause: str,
+    *,
+    before: int | None,
+    after: int | None,
+) -> tuple[list[sqlite3.Row], list[sqlite3.Row]]:
+    """Rows before/after the anchor: same session for default chat windows, otherwise same scope (L3)."""
+    anchor_kind = str(anchor["kind"])
+    is_chat_kind = anchor_kind in ("turn", "tool")
+    explicit_window = (before is not None) or (after is not None)
+    eff_before = max(0, min(20, int(before))) if before is not None else (2 if is_chat_kind else 0)
+    eff_after = max(0, min(20, int(after))) if after is not None else (2 if is_chat_kind else 0)
+
+    prev_rows: list[sqlite3.Row] = []
+    next_rows: list[sqlite3.Row] = []
+    if eff_before > 0:
+        if is_chat_kind and not explicit_window:
+            prev_rows = ro.execute(
+                f"""
+                SELECT seq, ts, scope, client_id, session_id, trust, kind, subject, tags,
+                       source_uri, parent_seq, supersedes_seq, body
+                FROM events
+                WHERE scope = ? AND session_id = ? AND seq < ? AND redacted_at IS NULL AND {trust_clause}
+                ORDER BY seq DESC LIMIT ?
+                """,
+                (scope_name, str(anchor["session_id"]), target_seq, eff_before),
+            ).fetchall()
+        else:
+            # Bounded strictly to the SAME scope (L3)
+            prev_rows = ro.execute(
+                f"""
+                SELECT seq, ts, scope, client_id, session_id, trust, kind, subject, tags,
+                       source_uri, parent_seq, supersedes_seq, body
+                FROM events
+                WHERE scope = ? AND seq < ? AND redacted_at IS NULL AND {trust_clause}
+                ORDER BY seq DESC LIMIT ?
+                """,
+                (scope_name, target_seq, eff_before),
+            ).fetchall()
+    if eff_after > 0:
+        if is_chat_kind and not explicit_window:
+            next_rows = ro.execute(
+                f"""
+                SELECT seq, ts, scope, client_id, session_id, trust, kind, subject, tags,
+                       source_uri, parent_seq, supersedes_seq, body
+                FROM events
+                WHERE scope = ? AND session_id = ? AND seq > ? AND redacted_at IS NULL AND {trust_clause}
+                ORDER BY seq ASC LIMIT ?
+                """,
+                (scope_name, str(anchor["session_id"]), target_seq, eff_after),
+            ).fetchall()
+        else:
+            next_rows = ro.execute(
+                f"""
+                SELECT seq, ts, scope, client_id, session_id, trust, kind, subject, tags,
+                       source_uri, parent_seq, supersedes_seq, body
+                FROM events
+                WHERE scope = ? AND seq > ? AND redacted_at IS NULL AND {trust_clause}
+                ORDER BY seq ASC LIMIT ?
+                """,
+                (scope_name, target_seq, eff_after),
+            ).fetchall()
+    return prev_rows, next_rows
+
+
+def _fetch_anchor_parts(
+    ro: sqlite3.Connection, anchor: sqlite3.Row, target_seq: int, trust_clause: str
+) -> list[sqlite3.Row]:
+    """Continuation chunk parts whose parent_seq is the anchor."""
+    return ro.execute(
+        f"""
+        SELECT seq, ts, scope, client_id, session_id, trust, kind, subject, tags,
+               source_uri, parent_seq, supersedes_seq, body
+        FROM events
+        WHERE parent_seq = ? AND kind = ? AND redacted_at IS NULL AND {trust_clause}
+        ORDER BY seq ASC
+        """,
+        (target_seq, anchor["kind"]),
+    ).fetchall()
+
+
+def _merge_window_rows(
+    prev_rows: list[sqlite3.Row],
+    anchor: sqlite3.Row,
+    part_rows: list[sqlite3.Row],
+    next_rows: list[sqlite3.Row],
+) -> list[sqlite3.Row]:
+    """De-duplicate neighbours, anchor and parts by seq and return them in seq order."""
+    combined: dict[int, sqlite3.Row] = {}
+    for r in list(reversed(prev_rows)) + [anchor] + list(part_rows) + list(next_rows):
+        combined[int(r["seq"])] = r
+    return [combined[k] for k in sorted(combined.keys())]
+
+
+def _revision_chain_seqs(
+    ro: sqlite3.Connection, anchor: sqlite3.Row, target_seq: int, scope_name: str, trust_clause: str
+) -> list[int]:
+    """Walk supersedes_seq backward and event_supersessions forward from the anchor, within its scope."""
+    chain_seqs: list[int] = [target_seq]
+    # Walk backward via supersedes_seq
+    cur_s = anchor["supersedes_seq"]
+    while cur_s is not None:
+        prev = ro.execute(
+            f"SELECT seq, supersedes_seq FROM events WHERE seq = ? AND scope = ? AND redacted_at IS NULL AND {trust_clause}",
+            (int(cur_s), scope_name),
+        ).fetchone()
+        if prev is None:
+            break
+        chain_seqs.insert(0, int(prev["seq"]))
+        cur_s = prev["supersedes_seq"]
+    # Walk forward via event_supersessions.direct_new_seq
+    cur_f = target_seq
+    while True:
+        nxt = ro.execute(
+            "SELECT direct_new_seq FROM event_supersessions WHERE old_seq = ?",
+            (cur_f,),
+        ).fetchone()
+        if nxt is None:
+            break
+        nxt_seq = int(nxt["direct_new_seq"])
+        check = ro.execute(
+            f"SELECT seq FROM events WHERE seq = ? AND scope = ? AND redacted_at IS NULL AND {trust_clause}",
+            (nxt_seq, scope_name),
+        ).fetchone()
+        if check is None:
+            break
+        chain_seqs.append(nxt_seq)
+        cur_f = nxt_seq
+    return chain_seqs
+
+
+def _read_revision_chain(
+    ro: sqlite3.Connection, anchor: sqlite3.Row, target_seq: int, scope_name: str, trust_clause: str
+) -> list[dict[str, Any]]:
+    """include_history payload: every revision in the anchor's chain, oldest first, untrusted bodies fenced."""
+    revision_chain: list[dict[str, Any]] = []
+    chain_seqs = _revision_chain_seqs(ro, anchor, target_seq, scope_name, trust_clause)
+
+    ph_ch = ",".join("?" for _ in chain_seqs)
+    ch_rows = ro.execute(
+        f"""
+        SELECT seq, ts, trust, kind, subject, supersedes_seq, body
+        FROM events WHERE seq IN ({ph_ch}) ORDER BY seq ASC
+        """,
+        chain_seqs,
+    ).fetchall()
+    for cr in ch_rows:
+        t = str(cr["trust"])
+        revision_chain.append(
+            {
+                "ref": f"mem://{cr['seq']}",
+                "seq": int(cr["seq"]),
+                "ts": _compact_ts(str(cr["ts"])),
+                "trust": t,
+                "kind": str(cr["kind"]),
+                "subject": cr["subject"],
+                "supersedes_seq": cr["supersedes_seq"],
+                "body": {"untrusted": str(cr["body"])} if t in ("external", "agent_tainted") else str(cr["body"]),
+            }
+        )
+    return revision_chain
+
+
+def _read_anchor_window(
+    ro: sqlite3.Connection,
+    ref: str,
+    allowed_set: set[str],
+    trust_clause: str,
+    *,
+    before: int | None,
+    after: int | None,
+    include_history: bool,
+) -> tuple[list[sqlite3.Row], int, list[dict[str, Any]]]:
+    """mem://<seq> read: (window rows in seq order, anchor seq, revision chain or [])."""
+    target_seq, anchor = _fetch_read_anchor(ro, ref, allowed_set, trust_clause)
+    scope_name = str(anchor["scope"])
+    prev_rows, next_rows = _fetch_anchor_neighbors(
+        ro, anchor, target_seq, scope_name, trust_clause, before=before, after=after
+    )
+    # Also include any chunk parts whose parent_seq == target_seq
+    part_rows = _fetch_anchor_parts(ro, anchor, target_seq, trust_clause)
+    rows = _merge_window_rows(prev_rows, anchor, part_rows, next_rows)
+
+    revision_chain: list[dict[str, Any]] = []
+    if include_history:
+        revision_chain = _read_revision_chain(ro, anchor, target_seq, scope_name, trust_clause)
+    return rows, target_seq, revision_chain
+
+
+def _read_session_window(
+    ro: sqlite3.Connection,
+    ref: str,
+    allowed_scopes: list[str],
+    trust_clause: str,
+    *,
+    before: int | None,
+    after: int | None,
+) -> list[sqlite3.Row]:
+    """session:<id> read: the session's first before+after+1 events across the caller's allowed scopes."""
+    sid = ref[8:]
+    if not sid:
+        raise MemdError("INVALID_REF", "session:<id> cannot be empty")
+    if not allowed_scopes:
+        raise MemdError("NOT_FOUND", f"Session {sid} inaccessible")
+    sess_before = max(0, min(20, int(before))) if before is not None else 3
+    sess_after = max(0, min(20, int(after))) if after is not None else 3
+    ph_s = ",".join("?" for _ in allowed_scopes)
+    return ro.execute(
+        f"""
+        SELECT seq, ts, scope, client_id, session_id, trust, kind, subject, tags,
+               source_uri, parent_seq, supersedes_seq, body
+        FROM events
+        WHERE session_id = ? AND scope IN ({ph_s}) AND redacted_at IS NULL AND {trust_clause}
+        ORDER BY seq ASC
+        LIMIT ?
+        """,
+        [sid, *allowed_scopes, sess_before + sess_after + 1],
+    ).fetchall()
+
+
+def _read_superseded_by(ro: sqlite3.Connection, rows: list[sqlite3.Row]) -> dict[int, int]:
+    """Map each returned seq that has been superseded to its latest revision seq."""
+    sup_by_map: dict[int, int] = {}
+    if rows:
+        r_seqs = [int(r["seq"]) for r in rows]
+        ph_r = ",".join("?" for _ in r_seqs)
+        for sr in ro.execute(
+            f"SELECT old_seq, latest_seq FROM event_supersessions WHERE old_seq IN ({ph_r})",
+            r_seqs,
+        ).fetchall():
+            sup_by_map[int(sr["old_seq"])] = int(sr["latest_seq"])
+    return sup_by_map
+
+
+def _read_event_payload(r: sqlite3.Row, anchor_seq_id: int | None, sup_by_map: dict[int, int]) -> dict[str, Any]:
+    """One mem_read event object; neighbour bodies over 600 chars are clipped, anchor and parts kept verbatim."""
+    t = str(r["trust"])
+    r_seq = int(r["seq"])
+    raw_body = str(r["body"])
+    # Keep anchor & its child parts verbatim; cap unrelated neighbor bloat at 600 chars
+    is_anchor_or_part = (
+        anchor_seq_id is None
+        or r_seq == anchor_seq_id
+        or (r["parent_seq"] is not None and int(r["parent_seq"]) == anchor_seq_id)
+    )
+    body_text = raw_body if (is_anchor_or_part or len(raw_body) <= 600) else (raw_body[:599].rstrip() + "…")
+    ev_obj: dict[str, Any] = {
+        "ref": f"mem://{r_seq}",
+        "seq": r_seq,
+        "ts": _compact_ts(str(r["ts"])),
+        "scope": str(r["scope"]),
+        "session_id": str(r["session_id"]),
+        "trust": t,
+        "epistemic_tag": EPISTEMIC_TAG[t],
+        "kind": str(r["kind"]),
+        "body": {"untrusted": body_text} if t in ("external", "agent_tainted") else body_text,
+    }
+    if r["subject"]:
+        ev_obj["subject"] = str(r["subject"])
+    if r["source_uri"]:
+        ev_obj["source_uri"] = str(r["source_uri"])
+    if r["supersedes_seq"] is not None:
+        ev_obj["supersedes_seq"] = int(r["supersedes_seq"])
+    if r_seq in sup_by_map:
+        ev_obj["superseded_by_seq"] = sup_by_map[r_seq]
+    return ev_obj
+
+
+def _pack_read_events(
+    rows: list[sqlite3.Row], anchor_seq_id: int | None, sup_by_map: dict[int, int], max_tokens: int
+) -> tuple[list[dict[str, Any]], int | None]:
+    """Emit event payloads in order until max_tokens (always at least one); return (events, first untrusted seq)."""
+    events_out: list[dict[str, Any]] = []
+    used_tokens = 64
+    first_untrusted_seq: int | None = None
+    for r in rows:
+        t = str(r["trust"])
+        r_seq = int(r["seq"])
+        ev_obj = _read_event_payload(r, anchor_seq_id, sup_by_map)
+
+        etok = approx_tokens(ev_obj)
+        if used_tokens + etok > max_tokens and events_out:
+            break
+        used_tokens += etok
+        events_out.append(ev_obj)
+        if t in ("external", "agent_tainted") and first_untrusted_seq is None:
+            first_untrusted_seq = r_seq
+    return events_out, first_untrusted_seq
+
+
 def read_event_window(
     db: Database,
     principal: AuthPrincipal,
@@ -4397,6 +4723,7 @@ def read_event_window(
 
     ro = db.open_ro()
     try:
+        # 0. Scope / auth resolution and trust filter
         allowed_scopes, _ = resolve_allowed_scopes(
             ro,
             principal,
@@ -4405,241 +4732,36 @@ def read_event_window(
             allow_all_when_none=True,
         )
         allowed_set = set(allowed_scopes)
-        trust_clause = (
-            "trust IN ('external', 'agent_tainted', 'agent', 'user')"
-            if include_untrusted
-            else "trust IN ('agent', 'user')"
-        )
+        trust_clause = _read_trust_clause(include_untrusted)
 
         rows: list[sqlite3.Row] = []
         revision_chain: list[dict[str, Any]] = []
         anchor_seq_id: int | None = None
 
+        # 1. Window rows: anchor + neighbours + chunk parts (+ revision chain), or a session slice
         if ref.startswith("mem://"):
-            try:
-                target_seq = int(ref[6:])
-            except ValueError as exc:
-                raise MemdError("INVALID_REF", f"Invalid mem:// ref: {ref}") from exc
-
-            anchor = ro.execute(
-                f"""
-                SELECT seq, ts, scope, client_id, session_id, trust, kind, subject, tags,
-                       source_uri, parent_seq, supersedes_seq, body
-                FROM events
-                WHERE seq = ? AND redacted_at IS NULL AND {trust_clause}
-                """,
-                (target_seq,),
-            ).fetchone()
-            if anchor is None or str(anchor["scope"]) not in allowed_set:
-                raise MemdError("NOT_FOUND", f"Event {ref} not found or inaccessible")
-
-            anchor_seq_id = target_seq
-            scope_name = str(anchor["scope"])
-            anchor_kind = str(anchor["kind"])
-            is_chat_kind = anchor_kind in ("turn", "tool")
-            explicit_window = (before is not None) or (after is not None)
-            eff_before = max(0, min(20, int(before))) if before is not None else (2 if is_chat_kind else 0)
-            eff_after = max(0, min(20, int(after))) if after is not None else (2 if is_chat_kind else 0)
-
-            prev_rows: list[sqlite3.Row] = []
-            next_rows: list[sqlite3.Row] = []
-            if eff_before > 0:
-                if is_chat_kind and not explicit_window:
-                    prev_rows = ro.execute(
-                        f"""
-                        SELECT seq, ts, scope, client_id, session_id, trust, kind, subject, tags,
-                               source_uri, parent_seq, supersedes_seq, body
-                        FROM events
-                        WHERE scope = ? AND session_id = ? AND seq < ? AND redacted_at IS NULL AND {trust_clause}
-                        ORDER BY seq DESC LIMIT ?
-                        """,
-                        (scope_name, str(anchor["session_id"]), target_seq, eff_before),
-                    ).fetchall()
-                else:
-                    # Bounded strictly to the SAME scope (L3)
-                    prev_rows = ro.execute(
-                        f"""
-                        SELECT seq, ts, scope, client_id, session_id, trust, kind, subject, tags,
-                               source_uri, parent_seq, supersedes_seq, body
-                        FROM events
-                        WHERE scope = ? AND seq < ? AND redacted_at IS NULL AND {trust_clause}
-                        ORDER BY seq DESC LIMIT ?
-                        """,
-                        (scope_name, target_seq, eff_before),
-                    ).fetchall()
-            if eff_after > 0:
-                if is_chat_kind and not explicit_window:
-                    next_rows = ro.execute(
-                        f"""
-                        SELECT seq, ts, scope, client_id, session_id, trust, kind, subject, tags,
-                               source_uri, parent_seq, supersedes_seq, body
-                        FROM events
-                        WHERE scope = ? AND session_id = ? AND seq > ? AND redacted_at IS NULL AND {trust_clause}
-                        ORDER BY seq ASC LIMIT ?
-                        """,
-                        (scope_name, str(anchor["session_id"]), target_seq, eff_after),
-                    ).fetchall()
-                else:
-                    next_rows = ro.execute(
-                        f"""
-                        SELECT seq, ts, scope, client_id, session_id, trust, kind, subject, tags,
-                               source_uri, parent_seq, supersedes_seq, body
-                        FROM events
-                        WHERE scope = ? AND seq > ? AND redacted_at IS NULL AND {trust_clause}
-                        ORDER BY seq ASC LIMIT ?
-                        """,
-                        (scope_name, target_seq, eff_after),
-                    ).fetchall()
-            # Also include any chunk parts whose parent_seq == target_seq
-            part_rows = ro.execute(
-                f"""
-                SELECT seq, ts, scope, client_id, session_id, trust, kind, subject, tags,
-                       source_uri, parent_seq, supersedes_seq, body
-                FROM events
-                WHERE parent_seq = ? AND kind = ? AND redacted_at IS NULL AND {trust_clause}
-                ORDER BY seq ASC
-                """,
-                (target_seq, anchor["kind"]),
-            ).fetchall()
-
-            combined: dict[int, sqlite3.Row] = {}
-            for r in list(reversed(prev_rows)) + [anchor] + list(part_rows) + list(next_rows):
-                combined[int(r["seq"])] = r
-            rows = [combined[k] for k in sorted(combined.keys())]
-
-            if include_history:
-                chain_seqs: list[int] = [target_seq]
-                # Walk backward via supersedes_seq
-                cur_s = anchor["supersedes_seq"]
-                while cur_s is not None:
-                    prev = ro.execute(
-                        f"SELECT seq, supersedes_seq FROM events WHERE seq = ? AND scope = ? AND redacted_at IS NULL AND {trust_clause}",
-                        (int(cur_s), scope_name),
-                    ).fetchone()
-                    if prev is None:
-                        break
-                    chain_seqs.insert(0, int(prev["seq"]))
-                    cur_s = prev["supersedes_seq"]
-                # Walk forward via event_supersessions.direct_new_seq
-                cur_f = target_seq
-                while True:
-                    nxt = ro.execute(
-                        "SELECT direct_new_seq FROM event_supersessions WHERE old_seq = ?",
-                        (cur_f,),
-                    ).fetchone()
-                    if nxt is None:
-                        break
-                    nxt_seq = int(nxt["direct_new_seq"])
-                    check = ro.execute(
-                        f"SELECT seq FROM events WHERE seq = ? AND scope = ? AND redacted_at IS NULL AND {trust_clause}",
-                        (nxt_seq, scope_name),
-                    ).fetchone()
-                    if check is None:
-                        break
-                    chain_seqs.append(nxt_seq)
-                    cur_f = nxt_seq
-
-                ph_ch = ",".join("?" for _ in chain_seqs)
-                ch_rows = ro.execute(
-                    f"""
-                    SELECT seq, ts, trust, kind, subject, supersedes_seq, body
-                    FROM events WHERE seq IN ({ph_ch}) ORDER BY seq ASC
-                    """,
-                    chain_seqs,
-                ).fetchall()
-                for cr in ch_rows:
-                    t = str(cr["trust"])
-                    revision_chain.append(
-                        {
-                            "ref": f"mem://{cr['seq']}",
-                            "seq": int(cr["seq"]),
-                            "ts": _compact_ts(str(cr["ts"])),
-                            "trust": t,
-                            "kind": str(cr["kind"]),
-                            "subject": cr["subject"],
-                            "supersedes_seq": cr["supersedes_seq"],
-                            "body": {"untrusted": str(cr["body"])} if t in ("external", "agent_tainted") else str(cr["body"]),
-                        }
-                    )
-
+            rows, anchor_seq_id, revision_chain = _read_anchor_window(
+                ro,
+                ref,
+                allowed_set,
+                trust_clause,
+                before=before,
+                after=after,
+                include_history=include_history,
+            )
         elif ref.startswith("session:"):
-            sid = ref[8:]
-            if not sid:
-                raise MemdError("INVALID_REF", "session:<id> cannot be empty")
-            if not allowed_scopes:
-                raise MemdError("NOT_FOUND", f"Session {sid} inaccessible")
-            sess_before = max(0, min(20, int(before))) if before is not None else 3
-            sess_after = max(0, min(20, int(after))) if after is not None else 3
-            ph_s = ",".join("?" for _ in allowed_scopes)
-            rows = ro.execute(
-                f"""
-                SELECT seq, ts, scope, client_id, session_id, trust, kind, subject, tags,
-                       source_uri, parent_seq, supersedes_seq, body
-                FROM events
-                WHERE session_id = ? AND scope IN ({ph_s}) AND redacted_at IS NULL AND {trust_clause}
-                ORDER BY seq ASC
-                LIMIT ?
-                """,
-                [sid, *allowed_scopes, sess_before + sess_after + 1],
-            ).fetchall()
+            rows = _read_session_window(ro, ref, allowed_scopes, trust_clause, before=before, after=after)
         else:
             raise MemdError("INVALID_REF", "ref must start with 'mem://' or 'session:'")
 
-        # Annotate any returned events that have been superseded so agents never miss a newer revision
-        sup_by_map: dict[int, int] = {}
-        if rows:
-            r_seqs = [int(r["seq"]) for r in rows]
-            ph_r = ",".join("?" for _ in r_seqs)
-            for sr in ro.execute(
-                f"SELECT old_seq, latest_seq FROM event_supersessions WHERE old_seq IN ({ph_r})",
-                r_seqs,
-            ).fetchall():
-                sup_by_map[int(sr["old_seq"])] = int(sr["latest_seq"])
-
-        events_out: list[dict[str, Any]] = []
-        used_tokens = 64
-        first_untrusted_seq: int | None = None
-        for r in rows:
-            t = str(r["trust"])
-            r_seq = int(r["seq"])
-            raw_body = str(r["body"])
-            # Keep anchor & its child parts verbatim; cap unrelated neighbor bloat at 600 chars
-            is_anchor_or_part = (
-                anchor_seq_id is None
-                or r_seq == anchor_seq_id
-                or (r["parent_seq"] is not None and int(r["parent_seq"]) == anchor_seq_id)
-            )
-            body_text = raw_body if (is_anchor_or_part or len(raw_body) <= 600) else (raw_body[:599].rstrip() + "…")
-            ev_obj: dict[str, Any] = {
-                "ref": f"mem://{r_seq}",
-                "seq": r_seq,
-                "ts": _compact_ts(str(r["ts"])),
-                "scope": str(r["scope"]),
-                "session_id": str(r["session_id"]),
-                "trust": t,
-                "epistemic_tag": EPISTEMIC_TAG[t],
-                "kind": str(r["kind"]),
-                "body": {"untrusted": body_text} if t in ("external", "agent_tainted") else body_text,
-            }
-            if r["subject"]:
-                ev_obj["subject"] = str(r["subject"])
-            if r["source_uri"]:
-                ev_obj["source_uri"] = str(r["source_uri"])
-            if r["supersedes_seq"] is not None:
-                ev_obj["supersedes_seq"] = int(r["supersedes_seq"])
-            if r_seq in sup_by_map:
-                ev_obj["superseded_by_seq"] = sup_by_map[r_seq]
-
-            etok = approx_tokens(ev_obj)
-            if used_tokens + etok > max_tokens and events_out:
-                break
-            used_tokens += etok
-            events_out.append(ev_obj)
-            if t in ("external", "agent_tainted") and first_untrusted_seq is None:
-                first_untrusted_seq = r_seq
+        # 2. Annotate any returned events that have been superseded so agents never miss a newer revision
+        sup_by_map = _read_superseded_by(ro, rows)
+        # 3. Event payloads under the token budget
+        events_out, first_untrusted_seq = _pack_read_events(rows, anchor_seq_id, sup_by_map, max_tokens)
     finally:
         ro.close()
 
+    # 4. Taint latch, then the response
     if first_untrusted_seq is not None:
         latch_taint(db, principal, first_untrusted_seq)
 
