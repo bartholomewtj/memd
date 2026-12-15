@@ -269,9 +269,9 @@ def test_secret_and_vault_rejection_and_keyed_hmac(tmp_path: Path) -> None:
 
         for bad_uri in [
             r"C:\workspace\personal\vault\records\lab.pdf",
-            r"C:\Users\alice\.secrets\memd-admin.token",
+            r"C:\workspace\.secrets\memd-admin.token",
             r"C:\repo\.env.local",
-            r"C:\workspace\Projects\tools\example-ext\config.js",
+            r"C:\workspace\tools\example-ext\config.js",
         ]:
             with pytest.raises(MemdError) as exc:
                 write_event_and_assertions(db, p, body="normal text", scope="acme-ops", source_uri=bad_uri)
