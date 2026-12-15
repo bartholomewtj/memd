@@ -121,8 +121,10 @@ _REL_SIMPLE_RE = re.compile(
 )
 
 _TEMPORAL_QA_CUE_RE = re.compile(
-    r"\b(?:when|what\s+(?:date|day|month|year|time)|how\s+long\s+ago|which\s+(?:month|year|day)|"
-    r"before\s+or\s+after|first\s+or\s+second|earlier|later|last\s+(?:week|month|year)|"
+    r"\b(?:when|what\s+(?:date|day|month|year|time)|how\s+(?:long\s+ago|recently|many\s+(?:days?|weeks?|months?|years?)\s+ago)|"
+    r"which\s+(?:month|year|day)|before\s+or\s+after|first\s+or\s+second|first\s+time|"
+    r"earlier|later|most\s+recent|latest|currently|nowadays|since\s+(?:i|we|my|our|he|she|they)|"
+    r"last\s+(?:week|month|year)|"
     r"in\s+(?:january|february|march|april|may|june|july|august|september|october|november|december|20\d{2}))\b",
     re.IGNORECASE,
 )

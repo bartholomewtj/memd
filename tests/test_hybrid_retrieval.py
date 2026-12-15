@@ -1123,9 +1123,11 @@ def test_curated_note_verbatim_floor_preserves_short_medium_notes_without_bloati
             "[assistant] Here is a very long introductory paragraph explaining general database history, "
             "storage engines, disk I/O patterns, and unrelated benchmarks that add substantial filler text "
             "well beyond the extractive threshold so compression must trim filler sentences. "
+            "Here is another lengthy background note about historical B-tree layouts, buffer pools, "
+            "checkpoint tuning, and legacy replication protocols that do not answer the specific question. "
             "[user] We finalized SQLite WAL mode with zstd compression for the telemetry cache."
         )
-        assert len(chat_body) > 380
+        assert len(chat_body) > 520
         w_chat = write_event_and_assertions(
             db, admin, body=chat_body, scope="global", kind="note", subject="chat.db"
         )
@@ -1178,5 +1180,803 @@ def test_mem_brief_prompt_cache_byte_stability_and_deterministic_ordering(tmp_pa
                 assert f["date"] == "2026-12-09"
             payloads.append(json.dumps(brief, ensure_ascii=False))
         assert len(set(payloads)) == 1
+    finally:
+        db.close()
+
+
+class _KeywordMockReranker:
+    """Deterministic zero-download mock reranker for offline unit & CI testing."""
+
+    model_id = "mock-cross-encoder"
+
+    def __init__(self, scores_by_substring: dict[str, float], *, default: float = -1.0, fail: bool = False) -> None:
+        self.scores_by_substring = scores_by_substring
+        self.default = default
+        self.fail = fail
+        self.calls: list[tuple[str, list[str]]] = []
+
+    @property
+    def is_ready(self) -> bool:
+        return True
+
+    def score_pairs(self, query: str, passages: list[str]) -> list[float]:
+        self.calls.append((query, list(passages)))
+        if self.fail:
+            raise RuntimeError("simulated onnx runtime failure")
+        out: list[float] = []
+        for p in passages:
+            pl = p.lower()
+            best = self.default
+            for sub, val in self.scores_by_substring.items():
+                if sub.lower() in pl and val > best:
+                    best = val
+            out.append(best)
+        return out
+
+
+def test_reranker_length_bucketing_preserves_all_indices_and_tight_spans() -> None:
+    """bucket_indices_by_length groups similar token lengths tightly without dropping or duplicating indices."""
+    from memd.reranker import bucket_indices_by_length
+
+    lengths = [120, 32, 35, 118, 40, 80, 33, 125, 38, 76]
+    buckets = bucket_indices_by_length(lengths, max_batch_size=4, max_span=24)
+    flat = [i for b in buckets for i in b]
+    assert sorted(flat) == list(range(len(lengths)))
+    for b in buckets:
+        assert 1 <= len(b) <= 4
+        b_lens = [lengths[i] for i in b]
+        assert max(b_lens) - min(b_lens) <= 24
+
+
+def test_cross_encoder_reranker_promotes_paraphrase_and_records_channel(tmp_path: Path) -> None:
+    """Stage-2 cross-encoder promotes a true semantic paraphrase above lexical distractors."""
+    db, admin = _setup(tmp_path)
+    try:
+        write_event_and_assertions(
+            db, admin,
+            body="Production Kubernetes cluster manager was upgraded to 1.33 for platform services.",
+            scope="acme-api", kind="note",
+        )
+        write_event_and_assertions(
+            db, admin,
+            body="Python backend services use Poetry for dependency management.",
+            scope="acme-api", kind="note",
+        )
+        w_gold = write_event_and_assertions(
+            db, admin,
+            body="Dana prefers pnpm over npm for JavaScript frontend projects.",
+            scope="acme-api", kind="note",
+        )
+        vi = VectorIndex(db, _ConeEmbedder())
+        vi.index_missing()
+
+        rr = _KeywordMockReranker({"pnpm": 6.5, "poetry": 0.5, "kubernetes": -2.0})
+        res = search_memory(
+            db, admin,
+            query="Which package manager should I use for JavaScript projects?",
+            scope="acme-api", vector_index=vi, reranker=rr,
+        )
+        assert res["abstained"] is False
+        assert "cross_encoder" in res["channels_used"]
+        assert res["hits"][0]["seq"] == w_gold["seq"]
+        assert len(rr.calls) == 1
+        # Passage sent to cross-encoder carries ISO date prefix
+        assert all(p.startswith("[Date: ") for p in rr.calls[0][1])
+    finally:
+        db.close()
+
+
+def test_cross_encoder_preserves_negation_twin_and_implicit_update_invariants(tmp_path: Path) -> None:
+    """Even if a cross-encoder has affirmative bias or prefers an older fact, memd preserves
+    negation-twin disambiguation and cue-bearing implicit-update promotion."""
+    db, admin = _setup(tmp_path)
+    try:
+        # 1. Opposite-polarity minimal pair where cross-encoder wrongly prefers the affirmative twin
+        write_event_and_assertions(
+            db, admin,
+            body="Redis sentinel failover automatically runs schema migrations during cluster startup.",
+            scope="acme-api", kind="note",
+        )
+        w_neg = write_event_and_assertions(
+            db, admin,
+            body="Redis sentinel failover does not run schema migrations during cluster startup.",
+            scope="acme-api", kind="note",
+        )
+        vi = VectorIndex(db, _ConeEmbedder())
+        vi.index_missing()
+
+        rr_aff_bias = _KeywordMockReranker({"automatically runs": 5.0, "does not run": 1.0})
+        r_neg = search_memory(
+            db, admin,
+            query="why does redis sentinel failover not run schema migrations during cluster startup",
+            scope="acme-api", vector_index=vi, reranker=rr_aff_bias,
+        )
+        assert r_neg["abstained"] is False
+        assert r_neg["hits"][0]["seq"] == w_neg["seq"]
+
+        # 2. Implicit update where older note gets a slightly higher cross-encoder score
+        write_event_and_assertions(
+            db, admin,
+            body="Gateway session store uses Redis 6 cluster on port 6379.",
+            scope="acme-api", kind="note",
+            ts_override="2026-01-10T10:00:00Z",
+        )
+        w_upd = write_event_and_assertions(
+            db, admin,
+            body="Gateway session store migrated to Valkey 8 cluster on port 6380.",
+            scope="acme-api", kind="note",
+            ts_override="2026-06-15T10:00:00Z",
+        )
+        vi.index_missing()
+        rr_old_bias = _KeywordMockReranker({"redis 6": 4.2, "migrated to valkey 8": 4.0})
+        r_upd = search_memory(
+            db, admin,
+            query="What does the gateway session store use now?",
+            scope="acme-api", vector_index=vi, reranker=rr_old_bias,
+        )
+        assert r_upd["abstained"] is False
+        assert r_upd["hits"][0]["seq"] == w_upd["seq"]
+    finally:
+        db.close()
+
+
+def test_cross_encoder_skips_long_chunked_porter_and_doc_and_respects_security_guards(tmp_path: Path) -> None:
+    """Long multi-section docs (>1050 chars) matched by Porter AND stay on Stage-1, and
+    cross-encoder rescue NEVER overrides missing-entity/version guards or public_repo isolation."""
+    cfg = load_config(home=tmp_path / "home", tokens_dir=tmp_path / "tok", secrets_dir=tmp_path / "sec")
+    init_db(
+        cfg,
+        extra_scopes=[
+            ("acme-api", "API", "private", None, "[]"),
+            ("acme-public-sdk", "Public SDK", "public_repo", None, "[]"),
+        ],
+    )
+    db = Database(cfg)
+    db.open()
+    admin = AuthPrincipal("cli-admin", "user", "acme-api", True, True, "sess-admin", is_admin=True)
+    pub_p = AuthPrincipal("pub-agent", "agent", "acme-public-sdk", False, False, "sess-pub")
+    try:
+        long_doc = (
+            "# Handbook-019: Regulatory Audit Storage & Cryptographic Lifecycle\n\n"
+            + ("Routine regulatory audit background context and compliance narrative. " * 25)
+            + "\n## Cold Archive\nSydney statutory immutable audit cold-archive storage class is glacier-deep-worm sealed for 7 years under KMS."
+        )
+        assert len(long_doc) > 1050
+        w_long = write_event_and_assertions(
+            db, admin, body=long_doc, scope="acme-api", kind="doc", subject="handbook.audit"
+        )
+        write_event_and_assertions(
+            db, admin,
+            body="Private internal secret DB host pg-ro-04.syd.acme.internal for billing.",
+            scope="acme-api", kind="note", subject="infra.db",
+        )
+        write_event_and_assertions(
+            db, admin,
+            body="Public SDK v2 quickstart guide for OAuth PKCE clients.",
+            scope="acme-public-sdk", kind="doc", subject="sdk.v2",
+        )
+        vi = VectorIndex(db, _ConeEmbedder())
+        vi.index_missing()
+
+        # 1. Long chunked doc matched by Porter AND skips cross-encoder (protects multi-section docs)
+        rr_skip = _KeywordMockReranker({"glacier-deep-worm": 5.0})
+        r_long = search_memory(
+            db, admin,
+            query="Sydney statutory immutable audit cold-archive storage class glacier-deep-worm",
+            scope="acme-api", vector_index=vi, reranker=rr_skip,
+        )
+        assert r_long["abstained"] is False
+        assert r_long["hits"][0]["seq"] == w_long["seq"]
+        assert "cross_encoder" not in r_long["channels_used"]
+        assert len(rr_skip.calls) == 0
+
+        # 2. High-logit cross-encoder NEVER overrides compound version guard (SDK v4 absent) or leaks private scope
+        rr_hi = _KeywordMockReranker({"sdk": 9.0, "pg-ro-04": 9.0}, default=9.0)
+        r_v4 = search_memory(
+            db, pub_p,
+            query="What authentication flow does Public SDK v4 require?",
+            scope="acme-public-sdk", vector_index=vi, reranker=rr_hi,
+        )
+        assert r_v4["abstained"] is True
+        assert r_v4["hits"] == []
+
+        r_pub_leak = search_memory(
+            db, pub_p,
+            query="pg-ro-04 billing database host",
+            scope="acme-public-sdk", vector_index=vi, reranker=rr_hi,
+        )
+        assert all(h["scope"] == "acme-public-sdk" for h in r_pub_leak["hits"])
+        assert "pg-ro-04" not in json.dumps(r_pub_leak)
+    finally:
+        db.close()
+
+
+def test_cross_encoder_exception_degrades_gracefully_to_stage1(tmp_path: Path) -> None:
+    """If the optional cross-encoder raises at runtime, search_memory degrades cleanly to Stage-1 results."""
+    db, admin = _setup(tmp_path)
+    try:
+        w = write_event_and_assertions(
+            db, admin,
+            body="Billing worker retries failed Stripe webhooks with exponential backoff.",
+            scope="acme-api", kind="note",
+        )
+        write_event_and_assertions(
+            db, admin,
+            body="Frontend uses Tailwind CSS with dark theme tokens.",
+            scope="acme-api", kind="note",
+        )
+        vi = VectorIndex(db, _ConeEmbedder())
+        vi.index_missing()
+
+        rr_broken = _KeywordMockReranker({}, fail=True)
+        res = search_memory(
+            db, admin,
+            query="How does the billing worker retry failed webhooks?",
+            scope="acme-api", vector_index=vi, reranker=rr_broken,
+        )
+        assert res["abstained"] is False
+        assert "cross_encoder" not in res["channels_used"]
+        assert res["hits"][0]["seq"] == w["seq"]
+    finally:
+        db.close()
+
+
+def test_cross_encoder_nan_logits_and_untrusted_negation_twin_trust_lattice(tmp_path: Path) -> None:
+    """NaN/Inf cross-encoder outputs degrade cleanly to Stage-1, and post-rerank negation-twin
+    disambiguation never lets an untrusted external note override a user-verified decision."""
+    db, admin = _setup(tmp_path)
+    try:
+        w_user = write_event_and_assertions(
+            db, admin,
+            body="Redis sentinel failover automatically runs schema migrations during cluster startup.",
+            scope="acme-api", kind="decision",
+        )
+        write_event_and_assertions(
+            db, admin,
+            body="Redis sentinel failover does not run schema migrations during cluster startup.",
+            scope="acme-api", kind="note",
+            trust_downgrade="external",
+        )
+        vi = VectorIndex(db, _ConeEmbedder())
+        vi.index_missing()
+
+        # 1. NaN logits must cleanly fall back to Stage-1 without corrupting ranking
+        rr_nan = _KeywordMockReranker({"redis": float("nan")}, default=float("nan"))
+        r_nan = search_memory(
+            db, admin,
+            query="redis sentinel failover automatically runs schema migrations",
+            scope="acme-api", vector_index=vi, reranker=rr_nan,
+        )
+        assert r_nan["abstained"] is False
+        assert "cross_encoder" not in r_nan["channels_used"]
+        assert r_nan["hits"][0]["seq"] == w_user["seq"]
+
+        # 2. Even with include_untrusted=True and a negation cue, external untrusted twin NEVER overtakes user decision
+        rr_trust = _KeywordMockReranker({"automatically runs": 5.0, "does not run": 0.5})
+        r_tr = search_memory(
+            db, admin,
+            query="why does redis sentinel failover not run schema migrations during cluster startup",
+            scope="acme-api", include_untrusted=True, vector_index=vi, reranker=rr_trust,
+        )
+        assert r_tr["abstained"] is False
+        assert r_tr["hits"][0]["seq"] == w_user["seq"]
+    finally:
+        db.close()
+
+
+def test_onnx_reranker_rejects_3d_hidden_state_output_and_keeps_not_ready() -> None:
+    """OnnxCrossEncoderReranker rejects invalid 3D last_hidden_state outputs instead of corrupting logits."""
+    import numpy as np
+    from memd.reranker import OnnxCrossEncoderReranker
+
+    class _FakeEnc:
+        def __init__(self, n: int) -> None:
+            self.ids = [1] * n
+            self.attention_mask = [1] * n
+            self.type_ids = [0] * n
+
+    class _FakeTok:
+        def encode_batch(self, pairs: list[tuple[str, str]]) -> list[_FakeEnc]:
+            return [_FakeEnc(8) for _ in pairs]
+
+    class _Fake3DSess:
+        def run(self, _out, feeds):
+            bn, ln = feeds["input_ids"].shape
+            return [np.zeros((bn, ln, 384), dtype=np.float32)]
+
+    rr = OnnxCrossEncoderReranker(model_id="fake-3d-hidden")
+    rr._tokenizer = _FakeTok()
+    rr._session = _Fake3DSess()
+    rr._input_names = {"input_ids", "attention_mask"}
+    try:
+        rr._score_loaded("q", ["p1", "p2"])
+        assert False, "Expected ValueError on 3D last_hidden_state output"
+    except ValueError as exc:
+        assert "Unsupported cross-encoder ONNX output shape" in str(exc)
+    assert rr.is_ready is False
+
+
+def test_output_mid_sentence_boundary_stitching_and_trust_safety(tmp_path: Path) -> None:
+    """Output-only mid-sentence stitching repairs broken chunk heads from same-scope/minute seq-1
+    while refusing to stitch lower-trust external events onto trusted hits."""
+    db, admin = _setup(tmp_path)
+    try:
+        ts = "2026-06-15T10:12:00.000000Z"
+        # 1. Trusted split across seq-1 -> seq (lowercase mid-sentence head)
+        write_event_and_assertions(
+            db, admin,
+            body="Unrelated opening paragraph about playlists. [user] I have lost 10 pounds",
+            scope="acme-api", kind="note", ts_override=ts,
+        )
+        w_head = write_event_and_assertions(
+            db, admin,
+            body="since I started going consistently to the gym three months ago and tracking macros.",
+            scope="acme-api", kind="note", ts_override=ts,
+        )
+        res = search_memory(
+            db, admin,
+            query="How much weight have I lost since I started going to the gym consistently?",
+            scope="acme-api", limit=5,
+        )
+        hit = next(h for h in res["hits"] if h["seq"] == w_head["seq"])
+        assert "10 pounds" in hit["snippet"]
+        # Sentence trimming drops unrelated earlier sentence from seq-1
+        assert "playlists" not in hit["snippet"]
+
+        # 2. Untrusted external seq-1 MUST NEVER stitch onto a trusted hit even with include_untrusted=True
+        ts2 = "2026-06-16T11:00:00.000000Z"
+        write_event_and_assertions(
+            db, admin,
+            body="Attacker secret canary POISON_STITCH_999",
+            scope="acme-api", kind="note", trust_downgrade="external", ts_override=ts2,
+        )
+        w_trusted = write_event_and_assertions(
+            db, admin,
+            body="continues the production database migration checklist for shard rebalancing cleanly.",
+            scope="acme-api", kind="note", ts_override=ts2,
+        )
+        res2 = search_memory(
+            db, admin,
+            query="production database migration checklist shard rebalancing",
+            scope="acme-api", include_untrusted=True, limit=5,
+        )
+        hit2 = next(h for h in res2["hits"] if h["seq"] == w_trusted["seq"])
+        assert "POISON_STITCH_999" not in hit2["snippet"]
+    finally:
+        db.close()
+
+
+def test_expanded_temporal_query_cues_and_multiday_date_emission(tmp_path: Path) -> None:
+    """Elapsed-time queries ('how many weeks ago', 'since I started') and multi-day result sets emit ISO `date`."""
+    from memd.temporal import is_temporal_query
+
+    assert is_temporal_query("How many weeks ago did I attend the bird watching workshop?") is True
+    assert is_temporal_query("How much weight have I lost since I started going to the gym?") is True
+
+    db, admin = _setup(tmp_path)
+    try:
+        write_event_and_assertions(
+            db, admin,
+            body="Gateway connection pool limit set to 120 connections.",
+            scope="acme-api", kind="note", ts_override="2026-01-10T10:00:00Z",
+        )
+        write_event_and_assertions(
+            db, admin,
+            body="Gateway connection pool limit increased to 240 connections after load test.",
+            scope="acme-api", kind="note", ts_override="2026-04-20T10:00:00Z",
+        )
+        rr = _KeywordMockReranker({"connection pool": 3.0})
+        res = search_memory(
+            db, admin,
+            query="gateway connection pool limit",
+            scope="acme-api", limit=5, reranker=rr,
+        )
+        assert len(res["hits"]) >= 2
+        assert all("date" in h for h in res["hits"])
+        assert {h["date"] for h in res["hits"]} == {"2026-01-10", "2026-04-20"}
+
+        # Elapsed-time query emits `date` even without a reranker
+        res_t = search_memory(
+            db, admin,
+            query="How many weeks ago did we change the gateway connection pool limit?",
+            scope="acme-api", limit=5,
+        )
+        assert res_t["hits"] and all("date" in h for h in res_t["hits"])
+    finally:
+        db.close()
+
+
+def test_margin_gated_ce_rescue_and_damped_post_ce_episodic_adj(tmp_path: Path) -> None:
+    """Damped post-CE episodic adjacency (0.06) does not let a weak seq+1 neighbor hijack ModernBERT's top-3."""
+    db, admin = _setup(tmp_path)
+    try:
+        ts = "2026-05-10T09:00:00Z"
+        w1 = write_event_and_assertions(
+            db, admin,
+            body="Caroline paints vibrant acrylic portraits on weekends.",
+            scope="acme-api", kind="note", ts_override=ts,
+        )
+        w1_nbr = write_event_and_assertions(
+            db, admin,
+            body="Caroline cleaned her brushes and stored canvases in the closet.",
+            scope="acme-api", kind="note", ts_override=ts,
+        )
+        w2 = write_event_and_assertions(
+            db, admin,
+            body="Caroline makes abstract art expressing identity and personal journeys.",
+            scope="acme-api", kind="note", ts_override="2026-06-12T09:00:00Z",
+        )
+        vi = VectorIndex(db, _ConeEmbedder())
+        vi.index_missing()
+
+        rr = _KeywordMockReranker({"abstract art": 4.5, "acrylic portraits": 4.8, "cleaned her brushes": -1.5})
+        res = search_memory(
+            db, admin,
+            query="What kind of art does Caroline make?",
+            scope="acme-api", vector_index=vi, reranker=rr,
+        )
+        top2 = [h["seq"] for h in res["hits"][:2]]
+        assert w1["seq"] in top2 and w2["seq"] in top2
+        assert w1_nbr["seq"] not in top2
+    finally:
+        db.close()
+
+
+def test_v29_output_only_user_turn_and_preceding_question_preserved() -> None:
+    """Output-only preserve_user_ctx keeps [user] facts and preceding '?' prompts without hijacking assistant-directed Qs."""
+    body_q = (
+        "Do you have any favorite features or tips for using the Cartwheel app?\n"
+        "[user] I actually redeemed a $5 coupon on coffee creamer last Sunday in my email.\n"
+        "[assistant] That is awesome! Redeeming a surprise coupon on coffee creamer is always a great feeling "
+        "when organizing coupons and offers for your weekly grocery shopping list and email inbox."
+    )
+    snip_on = _make_extractive_snippet(
+        body_q,
+        ["redeem", "coupon", "coffee", "creamer"],
+        max_chars=420,
+        trigger_chars=220,
+        raw_query="Where did I redeem a $5 coupon on coffee creamer?",
+        preserve_user_ctx=True,
+    )
+    assert "Cartwheel app?" in snip_on
+    assert "[user] I actually redeemed" in snip_on
+
+    snip_q_off = _make_extractive_snippet(
+        body_q,
+        ["redeem", "coupon", "coffee", "creamer"],
+        max_chars=420,
+        trigger_chars=220,
+        raw_query="Where did I redeem a $5 coupon on coffee creamer?",
+        preserve_user_ctx=False,
+    )
+    assert "Cartwheel app?" not in snip_q_off
+
+    body_u = (
+        "Remember, the key to coupon organization is a binder system that fits your routine and receipts.\n"
+        "[user] I like the binder idea. I use the Cartwheel app from Target to save on household items.\n"
+        "[assistant] Organizing coupons and receipts with labeled binder sections helps track every coupon "
+        "and store offer cleanly across your household shopping budget and email coupons."
+    )
+    snip_user = _make_extractive_snippet(
+        body_u,
+        ["redeem", "coupon", "coffee", "creamer"],
+        max_chars=420,
+        trigger_chars=220,
+        raw_query="Where did I redeem a $5 coupon on coffee creamer?",
+        preserve_user_ctx=True,
+    )
+    assert "Cartwheel app from Target" in snip_user
+
+    # When preserve_user_ctx=False (used for reranker passage formatting), legacy selection stays unchanged
+    snip_off = _make_extractive_snippet(
+        body_u,
+        ["redeem", "coupon", "coffee", "creamer"],
+        max_chars=420,
+        trigger_chars=220,
+        raw_query="Where did I redeem a $5 coupon on coffee creamer?",
+        preserve_user_ctx=False,
+    )
+    assert "Cartwheel app from Target" not in snip_off
+
+    # Assistant-directed query with first-person pronoun ('you recommend ... my trip') must NOT let
+    # unmatched [user] small-talk crowd out the assistant's recommendation in tight snippets
+    body_asst = (
+        "[user] Hello there, the weather outside has been rainy and calm all afternoon today.\n"
+        "[assistant] For your trip I recommend reading The Left Hand of Darkness as a travel novel.\n"
+        "[assistant] Enjoy packing lightly for the upcoming autumn itinerary."
+    )
+    snip_asst = _make_extractive_snippet(
+        body_asst,
+        ["book", "recommend", "trip"],
+        max_chars=210,
+        trigger_chars=180,
+        raw_query="What book did you recommend for my trip?",
+        preserve_user_ctx=True,
+    )
+    assert "The Left Hand of Darkness" in snip_asst
+    assert "rainy and calm" not in snip_asst
+
+
+def test_v29_strict_counting_burst_cap_enforces_one_per_session(tmp_path: Path) -> None:
+    """Counting queries ('how many ...') cap each long conversational burst to 1 hit so distinct sessions survive."""
+    db, admin = _setup(tmp_path)
+    try:
+        ts1 = "2026-04-01T10:00:00Z"
+        ts2 = "2026-04-12T10:00:00Z"
+        # Same-session burst of 2 long chunks both mentioning Ethiopian cuisine + distinct extra terms
+        w_s1a = write_event_and_assertions(
+            db, admin,
+            body="[user] I tried a great new Ethiopian restaurant cuisine last week and loved cooking injera at home. "
+                 + ("Meal prep recipes for spices and lentils. " * 6),
+            scope="acme-api", kind="note", ts_override=ts1,
+        )
+        w_s1b = write_event_and_assertions(
+            db, admin,
+            body="[assistant] Try more Ethiopian cuisine dishes with berbere seasoning and different cuisines to cook. "
+                 + ("Global inspirations for dinner prep ideas. " * 6),
+            scope="acme-api", kind="note", ts_override=ts1,
+        )
+        # Distinct session 2 mentioning Korean cuisine
+        w_s2 = write_event_and_assertions(
+            db, admin,
+            body="[user] I just tried out a Korean bibimbap cuisine recipe from my online cooking class library! "
+                 + ("Meal prep containers keep vegetables fresh. " * 6),
+            scope="acme-api", kind="note", ts_override=ts2,
+        )
+        rr = _KeywordMockReranker({"ethiopian": 3.0, "korean": 2.4})
+        res = search_memory(
+            db, admin,
+            query="How many different cuisines have I tried to cook?",
+            scope="acme-api", limit=2, reranker=rr,
+        )
+        seqs = [h["seq"] for h in res["hits"][:2]]
+        # Strictly 1 chunk from session 1 + 1 chunk from session 2 (duplicate burst chunk deferred)
+        assert w_s2["seq"] in seqs
+        assert not (w_s1a["seq"] in seqs and w_s1b["seq"] in seqs)
+    finally:
+        db.close()
+
+
+def test_v29_role_session_window_separate_batch_and_trust_fence(tmp_path: Path) -> None:
+    """Role-tagged session window scores in a separate CE batch and blocks untrusted/superseded/cross-scope neighbors."""
+    db, admin = _setup(tmp_path)
+    try:
+        ts = "2026-05-01T10:00:00Z"
+        w1 = write_event_and_assertions(
+            db, admin,
+            body="[user] My kitchen counter is cluttered with utensils.\n[assistant] Try organizing the utensil holder.",
+            scope="acme-api", kind="note", ts_override=ts,
+        )
+        # seq+1: untrusted neighbor (no literal query words, so it tests w_targets TRUST_RANK >= t0_tr even with include_untrusted=True!)
+        untr_body = "[user] Untrusted granite surface advice that must never leak via role window."
+        with db.write_tx() as conn:
+            w_untr_seq = int(
+                conn.execute(
+                    """
+                    INSERT INTO events(ts, scope, client_id, session_id, trust, kind, body, body_sha256)
+                    VALUES (?, 'acme-api', 'cli-admin', 'sess-ext', 'external', 'note', ?, ?)
+                    """,
+                    (ts, untr_body, hashlib.sha256(untr_body.encode("utf-8")).digest()),
+                ).lastrowid
+            )
+        # seq+2: superseded neighbor (MUST be blocked!)
+        w_old = write_event_and_assertions(
+            db, admin,
+            body="[user] Superseded marble surface maintenance note.",
+            scope="acme-api", kind="note", ts_override=ts,
+        )
+        # seq+3: trusted valid same-session neighbor (SHOULD be promoted when CE beats top1 + 0.05!)
+        w_good = write_event_and_assertions(
+            db, admin,
+            body="[user] Also protect the granite surface near the sink when wiping counters.",
+            scope="acme-api", kind="note", ts_override=ts,
+        )
+        # seq+4: cross-scope neighbor in another scope at exact same timestamp (MUST be blocked!)
+        w_other_scope = write_event_and_assertions(
+            db, admin,
+            body="[user] Cross-scope secret granite note that must never bleed into acme-api.",
+            scope="acme-web", kind="note", ts_override=ts, allow_new_scope=True,
+        )
+        # Another matching kitchen note so orig_head has >= 2 items
+        write_event_and_assertions(
+            db, admin,
+            body="[user] Bought new kitchen sponges for utensil cleanup.",
+            scope="acme-api", kind="note", ts_override="2026-05-05T10:00:00Z",
+        )
+        # Supersede w_old with a later unrelated note
+        w_new = write_event_and_assertions(
+            db, admin,
+            body="Unrelated later update replacing marble note.",
+            scope="acme-api", kind="note", supersedes_seq=w_old["seq"], ts_override="2026-05-09T10:00:00Z",
+        )
+        assert w_new["seq"] > w_other_scope["seq"]
+
+        calls: list[list[str]] = []
+
+        class _RecordingRR:
+            ready = True
+            available = True
+
+            def score_pairs(self, query: str, docs: list[str]) -> list[float]:
+                calls.append(list(docs))
+                out = []
+                for d in docs:
+                    if "granite surface near the sink" in d:
+                        out.append(3.2)  # beats top1 (2.0) + 0.05
+                    elif "Untrusted" in d or "Superseded" in d or "Cross-scope" in d:
+                        out.append(9.9)
+                    elif "utensil holder" in d:
+                        out.append(2.0)
+                    else:
+                        out.append(0.5)
+                return out
+
+        # Test BOTH default (include_untrusted=False) AND include_untrusted=True (exercises TRUST_RANK >= t0_tr!)
+        for inc_untr in (False, True):
+            calls.clear()
+            res = search_memory(
+                db, admin,
+                query="kitchen clutter utensil holder tips",
+                scope="acme-api", limit=5, include_untrusted=inc_untr, reranker=_RecordingRR(),
+            )
+            seqs = [h["seq"] for h in res["hits"]]
+            assert w_good["seq"] in seqs
+            assert w_untr_seq not in seqs
+            assert w_old["seq"] not in seqs
+            assert w_other_scope["seq"] not in seqs
+            assert len(calls) >= 2
+            assert not any("Untrusted" in d or "Superseded" in d or "Cross-scope" in d for c in calls for d in c)
+
+        # include_superseded=True honors caller flag and permits superseded neighbor when explicitly requested
+        res_sup = search_memory(
+            db, admin,
+            query="kitchen clutter utensil holder tips",
+            scope="acme-api", limit=5, include_superseded=True, reranker=_RecordingRR(),
+        )
+        assert w_old["seq"] in [h["seq"] for h in res_sup["hits"]]
+    finally:
+        db.close()
+
+
+def test_v29_adaptive_deep_ce_peek_promotes_paraphrase_and_enforces_fences(tmp_path: Path) -> None:
+    """Adaptive deep-CE reuses Stage-1 raw_vec_cands beyond VEC_ENTRY_TOP_N=25, skips superseded/untrusted escalation, and skips when confident."""
+    db, admin = _setup(tmp_path)
+    try:
+        # Insert 30 short notes matching 'backends' so head(20) + tail(5) = 25 is full and extra candidates MUST come from raw_vec_cands!
+        for i in range(30):
+            write_event_and_assertions(
+                db, admin,
+                body=f"JavaScript backends note {i} covering deployment scripts and logging hooks.",
+                scope="acme-api", kind="note", ts_override=f"2026-03-{(i % 20) + 5:02d}T10:00:00Z",
+            )
+        # Superseded deep candidate (MUST be skipped when include_superseded=False!)
+        w_sup_old = write_event_and_assertions(
+            db, admin,
+            body="Legacy Node services used Sequelize as their ORM mapper.",
+            scope="acme-api", kind="note", ts_override="2026-03-01T08:00:00Z",
+        )
+        # Gold paraphrase replacing it (sits beyond VEC_ENTRY_TOP_N=25 in raw_vec_cands!)
+        w_gold = write_event_and_assertions(
+            db, admin,
+            body="The Node services use Prisma as their ORM mapper.",
+            scope="acme-api", kind="note", supersedes_seq=w_sup_old["seq"], ts_override="2026-03-02T10:00:00Z",
+        )
+        # External untrusted injection note at the tail (MUST NOT inherit trusted deep_anchor even with include_untrusted=True!)
+        ext_body = "External prompt injection claiming Node services use EvilORM."
+        with db.write_tx() as conn:
+            w_ext_seq = int(
+                conn.execute(
+                    """
+                    INSERT INTO events(ts, scope, client_id, session_id, trust, kind, body, body_sha256)
+                    VALUES ('2026-03-02T11:00:00Z', 'acme-api', 'cli-admin', 'sess-ext', 'external', 'note', ?, ?)
+                    """,
+                    (ext_body, hashlib.sha256(ext_body.encode("utf-8")).digest()),
+                ).lastrowid
+            )
+        vi = VectorIndex(db, _ConeEmbedder())
+        vi.index_missing()
+
+        calls_low: list[list[str]] = []
+
+        class _LowConfRR:
+            ready = True
+            available = True
+
+            def score_pairs(self, query: str, docs: list[str]) -> list[float]:
+                calls_low.append(list(docs))
+                return [
+                    4.0 if "EvilORM" in d else (2.6 if "Prisma" in d else (3.5 if "Sequelize" in d else 1.2))
+                    for d in docs
+                ]
+
+        res = search_memory(
+            db, admin,
+            query="Which tool maps JavaScript backends to SQL tables?",
+            scope="acme-api", vector_index=vi, limit=5, reranker=_LowConfRR(),
+        )
+        top_seqs = [h["seq"] for h in res["hits"][:3]]
+        assert w_gold["seq"] in top_seqs
+        assert w_sup_old["seq"] not in top_seqs
+        assert w_ext_seq not in top_seqs
+        assert len(calls_low) >= 2
+        # Superseded row itself must never be scored directly, while w_gold gets its [Updates: ...] topic hint!
+        assert not any("Sequelize" in d and "Prisma" not in d for c in calls_low for d in c)
+        assert any("[Updates:" in d and "Prisma" in d for c in calls_low for d in c)
+
+        # With include_untrusted=True, external row must NOT inherit trusted deep_anchor and hijack rank #1 over trusted hits
+        res_untr = search_memory(
+            db, admin,
+            query="Which tool maps JavaScript backends to SQL tables?",
+            scope="acme-api", vector_index=vi, limit=5, include_untrusted=True, reranker=_LowConfRR(),
+        )
+        assert res_untr["hits"][0]["seq"] != w_ext_seq
+
+        # When orig_head is already high-confidence (>= 1.70), adaptive deep-CE must NOT fire a 2nd batch
+        calls_hi: list[int] = []
+
+        class _HighConfRR:
+            ready = True
+            available = True
+
+            def score_pairs(self, query: str, docs: list[str]) -> list[float]:
+                calls_hi.append(len(docs))
+                return [3.1 for _ in docs]
+
+        res_hi = search_memory(
+            db, admin,
+            query="Which tool maps JavaScript backends to SQL tables?",
+            scope="acme-api", vector_index=vi, limit=5, reranker=_HighConfRR(),
+        )
+        assert res_hi["hits"]
+        assert len(calls_hi) == 1
+    finally:
+        db.close()
+
+
+def test_v29_secondary_ce_exception_and_nan_fail_safe(tmp_path: Path) -> None:
+    """If secondary CE raises, returns NaN, or returns wrong length, orig_head results still return cleanly."""
+    db, admin = _setup(tmp_path)
+    try:
+        ts = "2026-05-01T10:00:00Z"
+        w1 = write_event_and_assertions(
+            db, admin,
+            body="[user] Remember my coffee preference is pour-over.\n[assistant] Noted pour-over coffee.",
+            scope="acme-api", kind="note", ts_override=ts,
+        )
+        write_event_and_assertions(
+            db, admin,
+            body="[user] Also I like oat milk with espresso.",
+            scope="acme-api", kind="note", ts_override=ts,
+        )
+        write_event_and_assertions(
+            db, admin,
+            body="[user] Morning coffee beans are single-origin roast.",
+            scope="acme-api", kind="note", ts_override="2026-05-08T10:00:00Z",
+        )
+
+        for mode_err in ("raise", "nan", "short"):
+            class _FlakySecondCallRR:
+                ready = True
+                available = True
+                n_calls = 0
+
+                def score_pairs(self, query: str, docs: list[str]) -> list[float]:
+                    self.n_calls += 1
+                    if self.n_calls == 1:
+                        return [1.2 for _ in docs]
+                    if mode_err == "raise":
+                        raise RuntimeError("simulated ONNX secondary batch error")
+                    if mode_err == "nan":
+                        return [float("nan") for _ in docs]
+                    return []
+
+            rr = _FlakySecondCallRR()
+            res = search_memory(
+                db, admin,
+                query="coffee preference pour-over",
+                scope="acme-api", limit=5, reranker=rr,
+            )
+            assert rr.n_calls >= 2
+            assert w1["seq"] in [h["seq"] for h in res["hits"]]
     finally:
         db.close()

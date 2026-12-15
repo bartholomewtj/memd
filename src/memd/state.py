@@ -400,24 +400,17 @@ def resolve_scope_name(conn: sqlite3.Connection, requested: str) -> str | None:
     return None
 
 
-def write_event_and_assertions(
-    db: Database,
+def _validate_write_request(
     principal: AuthPrincipal,
     *,
     body: str,
-    scope: str | None = None,
-    kind: str = "note",
-    subject: str | None = None,
-    tags: list[str] | None = None,
-    source_uri: str | None = None,
-    supersedes_seq: int | None = None,
-    trust_downgrade: str | None = None,
-    tainted: bool = False,
-    allow_new_scope: bool = False,
-    assertions: list[dict[str, Any]] | None = None,
-    ts_override: str | None = None,
-) -> dict[str, Any]:
-    """Atomic mem_write implementation with CAS rollback, supersession head validation, and 24h dedupe."""
+    kind: str,
+    subject: str | None,
+    source_uri: str | None,
+    trust_downgrade: str | None,
+    assertions: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    """Reject a malformed or unsafe mem_write before any DB work; return the assertion list."""
     if not principal.can_write:
         raise MemdError("FORBIDDEN", f"Client '{principal.client_id}' does not have write permission")
     if not isinstance(body, str) or not body.strip():
@@ -436,6 +429,333 @@ def write_event_and_assertions(
     safety_err = check_explicit_write_safety(body, source_uri)
     if safety_err:
         raise MemdError("SECRET_OR_VAULT_BLOCKED", safety_err)
+    return assertions
+
+
+def _resolve_or_create_write_scope(conn: sqlite3.Connection, req_scope: str, allow_new_scope: bool, now: str) -> str:
+    """Resolve the write's scope by name/alias, creating it fail-closed as public_repo when allowed."""
+    resolved_scope = resolve_scope_name(conn, req_scope)
+    if resolved_scope is None:
+        if not allow_new_scope:
+            raise MemdError("UNKNOWN_SCOPE", f"Scope '{req_scope}' does not exist (pass allow_new_scope=true to create)")
+        if not SCOPE_RE.match(req_scope):
+            raise MemdError("INVALID_SCOPE", "scope must match ^[a-z0-9_-]{2,36}$")
+        # Fail-closed visibility='public_repo' for agent-created scopes (M7)
+        conn.execute(
+            """
+            INSERT INTO scopes(scope, description, visibility, repo_root, aliases_json, created_at)
+            VALUES (?, ?, 'public_repo', NULL, '[]', ?)
+            """,
+            (req_scope, f"Agent-created scope {req_scope}", now),
+        )
+        resolved_scope = req_scope
+    return resolved_scope
+
+
+def _validate_supersede_target(
+    conn: sqlite3.Connection, supersedes_seq: int, resolved_scope: str, effective_rank: int
+) -> None:
+    """Check supersedes_seq is a live chain head in the same scope that this writer's trust may replace (M6)."""
+    target = conn.execute(
+        "SELECT seq, scope, kind, trust, redacted_at FROM events WHERE seq = ?",
+        (supersedes_seq,),
+    ).fetchone()
+    if target is None or target["redacted_at"] is not None:
+        raise MemdError("SUPERSEDE_NOT_FOUND", f"Target seq {supersedes_seq} not found or redacted")
+    if str(target["scope"]) != resolved_scope:
+        raise MemdError("SUPERSEDE_SCOPE_MISMATCH", "supersedes_seq must be in the same scope")
+    if str(target["kind"]) not in ALLOWED_SUPERSEDE_KINDS:
+        raise MemdError("SUPERSEDE_INVALID_KIND", f"Cannot supersede event of kind '{target['kind']}'")
+    if effective_rank < TRUST_RANK[str(target["trust"])]:
+        raise MemdError("SUPERSEDE_TRUST_DENIED", "Cannot supersede a higher-trust event")
+    existing_sup = conn.execute(
+        "SELECT latest_seq FROM event_supersessions WHERE old_seq = ?",
+        (supersedes_seq,),
+    ).fetchone()
+    if existing_sup is not None:
+        raise MemdError(
+            "not_chain_head",
+            f"Event {supersedes_seq} is already superseded by {existing_sup['latest_seq']}",
+            {"latest_seq": int(existing_sup["latest_seq"])},
+        )
+
+
+def _validate_assertions(
+    conn: sqlite3.Connection,
+    assertions: list[dict[str, Any]],
+    *,
+    resolved_scope: str,
+    can_run_assertions: bool,
+    effective_rank: int,
+) -> list[dict[str, Any]]:
+    """Validate every assertion up front (all-or-nothing CAS, M5); raise _CasConflictAbort on any CAS miss."""
+    seen_keys: set[str] = set()
+    cas_conflicts: list[dict[str, Any]] = []
+    validated_asserts: list[dict[str, Any]] = []
+
+    for item in assertions:
+        key = str(item.get("key", "")).strip()
+        op = str(item.get("op", "")).strip()
+        if not KEY_RE.match(key):
+            raise MemdError("INVALID_KEY", f"Assertion key '{key}' must match ^[a-z0-9._-]{{2,64}}$")
+        if op not in ALLOWED_ASSERT_OPS:
+            raise MemdError("INVALID_OP", f"Assertion op '{op}' must be one of {sorted(ALLOWED_ASSERT_OPS)}")
+        if key in seen_keys:
+            raise MemdError("DUPLICATE_ASSERT_KEY", f"Duplicate assertion key '{key}' in one write")
+        seen_keys.add(key)
+
+        val = item.get("value")
+        if op in ("set", "add_item", "remove_item") and "value" not in item:
+            raise MemdError("MISSING_VALUE", f"Assertion op '{op}' on key '{key}' requires 'value'")
+
+        # Check secret safety on assertion value too
+        if val is not None:
+            val_str = canonical_json(val)
+            val_err = check_explicit_write_safety(val_str)
+            if val_err:
+                raise MemdError("SECRET_OR_VAULT_BLOCKED", val_err)
+
+        if can_run_assertions:
+            cur = conn.execute(
+                "SELECT value_json, asserted_seq, trust_rank, deleted_at_ts FROM facts WHERE scope = ? AND key = ?",
+                (resolved_scope, key),
+            ).fetchone()
+            is_active = cur is not None and cur["deleted_at_ts"] is None
+            actual_seq = int(cur["asserted_seq"]) if is_active else 0
+
+            expected_seq = item.get("expected_seq")
+            if expected_seq is not None and int(expected_seq) != actual_seq:
+                cas_conflicts.append(
+                    {
+                        "key": key,
+                        "expected_seq": int(expected_seq),
+                        "actual_seq": actual_seq,
+                        "current_value": json.loads(cur["value_json"]) if is_active else None,
+                    }
+                )
+            else:
+                # Dry-run value computation so type/size errors fail atomically before any insert
+                if not (is_active and effective_rank < int(cur["trust_rank"])):
+                    _compute_next_value(cur["value_json"] if is_active else None, op, val)
+                elif op != "unset":
+                    if len(canonical_json(val)) > MAX_VALUE_JSON_CHARS:
+                        raise MemdError("VALUE_TOO_LARGE", f"Proposed value exceeds {MAX_VALUE_JSON_CHARS} chars")
+
+        validated_asserts.append(
+            {
+                "key": key,
+                "op": op,
+                "value": val,
+                "reason": item.get("reason"),
+            }
+        )
+
+    if cas_conflicts:
+        raise _CasConflictAbort(cas_conflicts)
+    return validated_asserts
+
+
+def _write_note_events(
+    conn: sqlite3.Connection,
+    principal: AuthPrincipal,
+    *,
+    stored_body: str,
+    resolved_scope: str,
+    kind: str,
+    subject: str | None,
+    tags_str: str,
+    source_uri: str | None,
+    supersedes_seq: int | None,
+    effective_trust: str,
+    now: str,
+) -> tuple[int, bool, bool]:
+    """Insert the note (head + continuation chunks) unless a 24h duplicate exists; return (seq, deduplicated, superseded_applied)."""
+    # Fine-grained 24h dedupe (M5) — skip dedupe if applying a new supersession link
+    chunks = _split_body(stored_body)
+    head_body = chunks[0]
+    head_sha = _sha256_text(head_body)
+    deduplicated = False
+    superseded_applied = False
+    note_seq: int | None = None
+
+    cutoff_dt = datetime.fromisoformat(now.replace("Z", "+00:00")) - timedelta(hours=24)
+    cutoff_iso = cutoff_dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+    if len(chunks) == 1 and supersedes_seq is None:
+        dup = conn.execute(
+            """
+            SELECT seq FROM events
+            WHERE scope = ? AND kind = ? AND trust = ?
+              AND coalesce(subject, '') = ? AND body_sha256 = ?
+              AND redacted_at IS NULL AND ts >= ?
+            ORDER BY seq DESC LIMIT 1
+            """,
+            (resolved_scope, kind, effective_trust, subject or "", head_sha, cutoff_iso),
+        ).fetchone()
+        if dup is not None:
+            note_seq = int(dup["seq"])
+            deduplicated = True
+
+    if note_seq is None:
+        cur = conn.execute(
+            """
+            INSERT INTO events(
+                ts, scope, client_id, session_id, trust, kind, origin_role,
+                subject, tags, source_uri, parent_seq, supersedes_seq, body, body_sha256
+            ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, NULL, ?, ?, ?)
+            """,
+            (
+                now,
+                resolved_scope,
+                principal.client_id,
+                principal.session_id,
+                effective_trust,
+                kind,
+                subject,
+                tags_str,
+                source_uri,
+                supersedes_seq,
+                head_body,
+                head_sha,
+            ),
+        )
+        note_seq = int(cur.lastrowid)
+        if supersedes_seq is not None:
+            apply_supersession_row(conn, note_seq, supersedes_seq, now)
+            superseded_applied = True
+
+        for part_body in chunks[1:]:
+            conn.execute(
+                """
+                INSERT INTO events(
+                    ts, scope, client_id, session_id, trust, kind, origin_role,
+                    subject, tags, source_uri, parent_seq, supersedes_seq, body, body_sha256
+                ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL, ?, ?)
+                """,
+                (
+                    now,
+                    resolved_scope,
+                    principal.client_id,
+                    principal.session_id,
+                    effective_trust,
+                    kind,
+                    subject,
+                    tags_str,
+                    source_uri,
+                    note_seq,
+                    part_body,
+                    _sha256_text(part_body),
+                ),
+            )
+    return note_seq, deduplicated, superseded_applied
+
+
+def _emit_assertions(
+    conn: sqlite3.Connection,
+    principal: AuthPrincipal,
+    validated_asserts: list[dict[str, Any]],
+    *,
+    can_run_assertions: bool,
+    resolved_scope: str,
+    effective_trust: str,
+    note_seq: int,
+    now: str,
+) -> list[dict[str, Any]]:
+    """Insert one assert event per validated assertion and fold it into facts; return per-key results."""
+    assert_results: list[dict[str, Any]] = []
+    for item in validated_asserts:
+        if not can_run_assertions:
+            assert_results.append(
+                {
+                    "key": item["key"],
+                    "status": "refused",
+                    "reason": "trust_too_low_or_tainted" if principal.can_assert else "client_cannot_assert",
+                }
+            )
+            continue
+
+        existed_before = (
+            conn.execute(
+                "SELECT 1 FROM facts WHERE scope = ? AND key = ? AND deleted_at_ts IS NULL",
+                (resolved_scope, item["key"]),
+            ).fetchone()
+            is not None
+        )
+        similar = [] if existed_before else find_similar_keys(conn, resolved_scope, item["key"])
+
+        payload_obj: dict[str, Any] = {"key": item["key"], "op": item["op"]}
+        if item["op"] != "unset":
+            payload_obj["value"] = item["value"]
+        if item["reason"] is not None:
+            payload_obj["reason"] = item["reason"]
+        assert_body = canonical_json(payload_obj)
+        assert_sha = _sha256_text(assert_body)
+
+        acur = conn.execute(
+            """
+            INSERT INTO events(
+                ts, scope, client_id, session_id, trust, kind, origin_role,
+                subject, tags, source_uri, parent_seq, supersedes_seq, body, body_sha256
+            ) VALUES (?, ?, ?, ?, ?, 'assert', NULL, ?, '', NULL, ?, NULL, ?, ?)
+            """,
+            (
+                now,
+                resolved_scope,
+                principal.client_id,
+                principal.session_id,
+                effective_trust,
+                item["key"],
+                note_seq,
+                assert_body,
+                assert_sha,
+            ),
+        )
+        aseq = int(acur.lastrowid)
+        ev_row = {
+            "seq": aseq,
+            "ts": now,
+            "scope": resolved_scope,
+            "client_id": principal.client_id,
+            "trust": effective_trust,
+            "kind": "assert",
+            "body": assert_body,
+            "redacted_at": None,
+            "supersedes_seq": None,
+        }
+        res = apply_event_to_derived(conn, ev_row) or {"key": item["key"], "status": "refused"}
+        if similar:
+            res["similar_keys"] = similar
+        assert_results.append(res)
+    return assert_results
+
+
+def write_event_and_assertions(
+    db: Database,
+    principal: AuthPrincipal,
+    *,
+    body: str,
+    scope: str | None = None,
+    kind: str = "note",
+    subject: str | None = None,
+    tags: list[str] | None = None,
+    source_uri: str | None = None,
+    supersedes_seq: int | None = None,
+    trust_downgrade: str | None = None,
+    tainted: bool = False,
+    allow_new_scope: bool = False,
+    assertions: list[dict[str, Any]] | None = None,
+    ts_override: str | None = None,
+) -> dict[str, Any]:
+    """Atomic mem_write implementation with CAS rollback, supersession head validation, and 24h dedupe."""
+    assertions = _validate_write_request(
+        principal,
+        body=body,
+        kind=kind,
+        subject=subject,
+        source_uri=source_uri,
+        trust_downgrade=trust_downgrade,
+        assertions=assertions,
+    )
 
     effective_trust = compute_effective_trust(
         db,
@@ -457,255 +777,47 @@ def write_event_and_assertions(
 
     try:
         with db.write_tx() as conn:
-            resolved_scope = resolve_scope_name(conn, req_scope)
-            if resolved_scope is None:
-                if not allow_new_scope:
-                    raise MemdError("UNKNOWN_SCOPE", f"Scope '{req_scope}' does not exist (pass allow_new_scope=true to create)")
-                if not SCOPE_RE.match(req_scope):
-                    raise MemdError("INVALID_SCOPE", "scope must match ^[a-z0-9_-]{2,36}$")
-                # Fail-closed visibility='public_repo' for agent-created scopes (M7)
-                conn.execute(
-                    """
-                    INSERT INTO scopes(scope, description, visibility, repo_root, aliases_json, created_at)
-                    VALUES (?, ?, 'public_repo', NULL, '[]', ?)
-                    """,
-                    (req_scope, f"Agent-created scope {req_scope}", now),
-                )
-                resolved_scope = req_scope
+            resolved_scope = _resolve_or_create_write_scope(conn, req_scope, allow_new_scope, now)
 
             # 1. Validate supersedes_seq (M6: chain-head-only, same scope, trust >= target)
             if supersedes_seq is not None:
-                target = conn.execute(
-                    "SELECT seq, scope, kind, trust, redacted_at FROM events WHERE seq = ?",
-                    (supersedes_seq,),
-                ).fetchone()
-                if target is None or target["redacted_at"] is not None:
-                    raise MemdError("SUPERSEDE_NOT_FOUND", f"Target seq {supersedes_seq} not found or redacted")
-                if str(target["scope"]) != resolved_scope:
-                    raise MemdError("SUPERSEDE_SCOPE_MISMATCH", "supersedes_seq must be in the same scope")
-                if str(target["kind"]) not in ALLOWED_SUPERSEDE_KINDS:
-                    raise MemdError("SUPERSEDE_INVALID_KIND", f"Cannot supersede event of kind '{target['kind']}'")
-                if effective_rank < TRUST_RANK[str(target["trust"])]:
-                    raise MemdError("SUPERSEDE_TRUST_DENIED", "Cannot supersede a higher-trust event")
-                existing_sup = conn.execute(
-                    "SELECT latest_seq FROM event_supersessions WHERE old_seq = ?",
-                    (supersedes_seq,),
-                ).fetchone()
-                if existing_sup is not None:
-                    raise MemdError(
-                        "not_chain_head",
-                        f"Event {supersedes_seq} is already superseded by {existing_sup['latest_seq']}",
-                        {"latest_seq": int(existing_sup["latest_seq"])},
-                    )
+                _validate_supersede_target(conn, supersedes_seq, resolved_scope, effective_rank)
 
             # 2. Validate ALL assertions up front for all-or-nothing CAS rollback (M5)
-            seen_keys: set[str] = set()
-            cas_conflicts: list[dict[str, Any]] = []
-            validated_asserts: list[dict[str, Any]] = []
+            validated_asserts = _validate_assertions(
+                conn,
+                assertions,
+                resolved_scope=resolved_scope,
+                can_run_assertions=can_run_assertions,
+                effective_rank=effective_rank,
+            )
 
-            for item in assertions:
-                key = str(item.get("key", "")).strip()
-                op = str(item.get("op", "")).strip()
-                if not KEY_RE.match(key):
-                    raise MemdError("INVALID_KEY", f"Assertion key '{key}' must match ^[a-z0-9._-]{{2,64}}$")
-                if op not in ALLOWED_ASSERT_OPS:
-                    raise MemdError("INVALID_OP", f"Assertion op '{op}' must be one of {sorted(ALLOWED_ASSERT_OPS)}")
-                if key in seen_keys:
-                    raise MemdError("DUPLICATE_ASSERT_KEY", f"Duplicate assertion key '{key}' in one write")
-                seen_keys.add(key)
-
-                val = item.get("value")
-                if op in ("set", "add_item", "remove_item") and "value" not in item:
-                    raise MemdError("MISSING_VALUE", f"Assertion op '{op}' on key '{key}' requires 'value'")
-
-                # Check secret safety on assertion value too
-                if val is not None:
-                    val_str = canonical_json(val)
-                    val_err = check_explicit_write_safety(val_str)
-                    if val_err:
-                        raise MemdError("SECRET_OR_VAULT_BLOCKED", val_err)
-
-                if can_run_assertions:
-                    cur = conn.execute(
-                        "SELECT value_json, asserted_seq, trust_rank, deleted_at_ts FROM facts WHERE scope = ? AND key = ?",
-                        (resolved_scope, key),
-                    ).fetchone()
-                    is_active = cur is not None and cur["deleted_at_ts"] is None
-                    actual_seq = int(cur["asserted_seq"]) if is_active else 0
-
-                    expected_seq = item.get("expected_seq")
-                    if expected_seq is not None and int(expected_seq) != actual_seq:
-                        cas_conflicts.append(
-                            {
-                                "key": key,
-                                "expected_seq": int(expected_seq),
-                                "actual_seq": actual_seq,
-                                "current_value": json.loads(cur["value_json"]) if is_active else None,
-                            }
-                        )
-                    else:
-                        # Dry-run value computation so type/size errors fail atomically before any insert
-                        if not (is_active and effective_rank < int(cur["trust_rank"])):
-                            _compute_next_value(cur["value_json"] if is_active else None, op, val)
-                        elif op != "unset":
-                            if len(canonical_json(val)) > MAX_VALUE_JSON_CHARS:
-                                raise MemdError("VALUE_TOO_LARGE", f"Proposed value exceeds {MAX_VALUE_JSON_CHARS} chars")
-
-                validated_asserts.append(
-                    {
-                        "key": key,
-                        "op": op,
-                        "value": val,
-                        "reason": item.get("reason"),
-                    }
-                )
-
-            if cas_conflicts:
-                raise _CasConflictAbort(cas_conflicts)
-
-            # 3. Fine-grained 24h dedupe (M5) — skip dedupe if applying a new supersession link
-            chunks = _split_body(stored_body)
-            head_body = chunks[0]
-            head_sha = _sha256_text(head_body)
-            deduplicated = False
-            superseded_applied = False
-            note_seq: int | None = None
-
-            cutoff_dt = datetime.fromisoformat(now.replace("Z", "+00:00")) - timedelta(hours=24)
-            cutoff_iso = cutoff_dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-
-            if len(chunks) == 1 and supersedes_seq is None:
-                dup = conn.execute(
-                    """
-                    SELECT seq FROM events
-                    WHERE scope = ? AND kind = ? AND trust = ?
-                      AND coalesce(subject, '') = ? AND body_sha256 = ?
-                      AND redacted_at IS NULL AND ts >= ?
-                    ORDER BY seq DESC LIMIT 1
-                    """,
-                    (resolved_scope, kind, effective_trust, subject or "", head_sha, cutoff_iso),
-                ).fetchone()
-                if dup is not None:
-                    note_seq = int(dup["seq"])
-                    deduplicated = True
-
-            if note_seq is None:
-                cur = conn.execute(
-                    """
-                    INSERT INTO events(
-                        ts, scope, client_id, session_id, trust, kind, origin_role,
-                        subject, tags, source_uri, parent_seq, supersedes_seq, body, body_sha256
-                    ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, NULL, ?, ?, ?)
-                    """,
-                    (
-                        now,
-                        resolved_scope,
-                        principal.client_id,
-                        principal.session_id,
-                        effective_trust,
-                        kind,
-                        subject,
-                        tags_str,
-                        source_uri,
-                        supersedes_seq,
-                        head_body,
-                        head_sha,
-                    ),
-                )
-                note_seq = int(cur.lastrowid)
-                if supersedes_seq is not None:
-                    apply_supersession_row(conn, note_seq, supersedes_seq, now)
-                    superseded_applied = True
-
-                for part_body in chunks[1:]:
-                    conn.execute(
-                        """
-                        INSERT INTO events(
-                            ts, scope, client_id, session_id, trust, kind, origin_role,
-                            subject, tags, source_uri, parent_seq, supersedes_seq, body, body_sha256
-                        ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL, ?, ?)
-                        """,
-                        (
-                            now,
-                            resolved_scope,
-                            principal.client_id,
-                            principal.session_id,
-                            effective_trust,
-                            kind,
-                            subject,
-                            tags_str,
-                            source_uri,
-                            note_seq,
-                            part_body,
-                            _sha256_text(part_body),
-                        ),
-                    )
+            # 3. Insert the note (or reuse a 24h duplicate)
+            note_seq, deduplicated, superseded_applied = _write_note_events(
+                conn,
+                principal,
+                stored_body=stored_body,
+                resolved_scope=resolved_scope,
+                kind=kind,
+                subject=subject,
+                tags_str=tags_str,
+                source_uri=source_uri,
+                supersedes_seq=supersedes_seq,
+                effective_trust=effective_trust,
+                now=now,
+            )
 
             # 4. Emit assert events & fold
-            assert_results: list[dict[str, Any]] = []
-            for item in validated_asserts:
-                if not can_run_assertions:
-                    assert_results.append(
-                        {
-                            "key": item["key"],
-                            "status": "refused",
-                            "reason": "trust_too_low_or_tainted" if principal.can_assert else "client_cannot_assert",
-                        }
-                    )
-                    continue
-
-                existed_before = (
-                    conn.execute(
-                        "SELECT 1 FROM facts WHERE scope = ? AND key = ? AND deleted_at_ts IS NULL",
-                        (resolved_scope, item["key"]),
-                    ).fetchone()
-                    is not None
-                )
-                similar = [] if existed_before else find_similar_keys(conn, resolved_scope, item["key"])
-
-                payload_obj: dict[str, Any] = {"key": item["key"], "op": item["op"]}
-                if item["op"] != "unset":
-                    payload_obj["value"] = item["value"]
-                if item["reason"] is not None:
-                    payload_obj["reason"] = item["reason"]
-                assert_body = canonical_json(payload_obj)
-                assert_sha = _sha256_text(assert_body)
-
-                acur = conn.execute(
-                    """
-                    INSERT INTO events(
-                        ts, scope, client_id, session_id, trust, kind, origin_role,
-                        subject, tags, source_uri, parent_seq, supersedes_seq, body, body_sha256
-                    ) VALUES (?, ?, ?, ?, ?, 'assert', NULL, ?, '', NULL, ?, NULL, ?, ?)
-                    """,
-                    (
-                        now,
-                        resolved_scope,
-                        principal.client_id,
-                        principal.session_id,
-                        effective_trust,
-                        item["key"],
-                        note_seq,
-                        assert_body,
-                        assert_sha,
-                    ),
-                )
-                aseq = int(acur.lastrowid)
-                ev_row = {
-                    "seq": aseq,
-                    "ts": now,
-                    "scope": resolved_scope,
-                    "client_id": principal.client_id,
-                    "trust": effective_trust,
-                    "kind": "assert",
-                    "body": assert_body,
-                    "redacted_at": None,
-                    "supersedes_seq": None,
-                }
-                res = apply_event_to_derived(conn, ev_row) or {"key": item["key"], "status": "refused"}
-                if similar:
-                    res["similar_keys"] = similar
-                assert_results.append(res)
+            assert_results = _emit_assertions(
+                conn,
+                principal,
+                validated_asserts,
+                can_run_assertions=can_run_assertions,
+                resolved_scope=resolved_scope,
+                effective_trust=effective_trust,
+                note_seq=note_seq,
+                now=now,
+            )
     except _CasConflictAbort as abort:
         return {"error": "cas_conflict", "conflicts": abort.conflicts}
 

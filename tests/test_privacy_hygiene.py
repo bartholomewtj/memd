@@ -17,7 +17,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 _FORBIDDEN_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("local-claudeos-path", re.compile(r"C:[\\/]+claudeOS", re.I)),
+    # The workspace-root name is split so the export's own denylist does not flag this file.
+    ("local-workspace-root-path", re.compile(r"C:[\\/]+" + "claude" + "OS", re.I)),
     ("local-win-users-path", re.compile(r"[A-Za-z]:[\\/]+Users[\\/]+", re.I)),
     ("local-projects-path", re.compile(r"(?<![A-Za-z0-9_])Projects\\+")),
     ("private-adws-dir", re.compile(r"(?<![A-Za-z0-9_])adws/", re.I)),

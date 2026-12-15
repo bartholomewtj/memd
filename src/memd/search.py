@@ -10,6 +10,7 @@ import re
 import sqlite3
 import time
 from collections import Counter
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -109,11 +110,46 @@ NEG_TWIN_COSINE = 0.80
 NEG_TWIN_PENALTY = 0.008
 EXTRACTIVE_TRIGGER_CHARS = 220
 CURATED_VERBATIM_CHARS = 700
-EXTRACTIVE_RANK0_CHARS = 330
+EXTRACTIVE_RANK0_CHARS = 420
 EXTRACTIVE_RANK0_LONG_CHARS = 680
-EXTRACTIVE_RANK12_CHARS = 245
-EXTRACTIVE_RANK34_CHARS = 170
+EXTRACTIVE_RANK12_CHARS = 310
+EXTRACTIVE_RANK34_CHARS = 220
 EXTRACTIVE_USER_TURN_BOOST = 0.28
+RERANK_TOP_K = 20
+RERANK_CURATED_K = 12
+RERANK_WEIGHT = 0.19
+RERANK_TEMP = 0.84
+RERANK_MAX_PASSAGE_CHARS = 360
+RERANK_RESCUE_SLICE_K = 20
+RERANK_RESCUE_LOGIT = 1.8
+RERANK_RESCUE_MARGIN_LOGIT = 1.45
+RERANK_RESCUE_MARGIN_GAP = 0.50
+RERANK_NEG_TWIN_COSINE = 0.72
+RERANK_LONG_DOC_CHARS = 1050
+RERANK_EPISODIC_ADJ_ALPHA = 0.06
+RERANK_SUBMODULAR_COV_BONUS = 0.015
+RERANK_ROLE_MIN_AUTO_HITS = 4
+RERANK_SHORT_MULTI_MAX_HITS = 7
+RERANK_SHORT_MULTI_GAP_RATIO = 0.58
+RERANK_SHORT_MULTI_MIN_Z = 0.0
+STITCH_BOUNDARY_CHARS = 140
+RERANK_ROLE_WIN_OFFSETS: tuple[int, ...] = (-1, 1, 2, 3, 4)
+RERANK_ROLE_WIN_PROMOTE_GAP = 0.05
+RERANK_ROLE_WIN_ANCHOR_RANK = 2
+RERANK_DEEP_SHORT_TRIG = 1.70
+RERANK_DEEP_SHORT_K = 28
+RERANK_DEEP_SHORT_GAP = 0.15
+RERANK_DEEP_LONG_TRIG = 1.35
+RERANK_DEEP_LONG_K = 12
+RERANK_DEEP_LONG_GAP = 0.15
+RERANK_DEEP_ANCHOR_RANK = 1
+
+_SHORT_MULTI_EXP_Q_RE = re.compile(
+    r"\b(?:in\s+common|share|shared|both\b.*\band\b|similar(?:ities)?|alike|compare|"
+    r"what\s+(?:kind|types?|sort|events?|activities|hobbies|things)|which\s+\w+s|how\s+did|list)\b",
+    re.IGNORECASE,
+)
+_COUNT_EP_QUERY_RE = re.compile(r"\b(?:how\s+many|count\s+(?:of|the|all|my|how))\b", re.IGNORECASE)
 UPDATE_PAIR_SIM = 0.65
 UPDATE_CENTERED_MIN_SIM = 0.40
 UPDATE_CENTERED_MIN_N = 60
@@ -1236,6 +1272,7 @@ def _make_extractive_snippet(
     idf_map: dict[str, float] | None = None,
     raw_query: str = "",
     user_turn_boost: float = EXTRACTIVE_USER_TURN_BOOST,
+    preserve_user_ctx: bool = False,
 ) -> str:
     """Query-focused extractive sentence selection for multi-sentence passages; verbatim for short notes."""
     if len(body) <= min(max_chars, trigger_chars):
@@ -1271,6 +1308,7 @@ def _make_extractive_snippet(
     stems = {t: (t[: max(4, len(t) - 2)] if len(t) >= 5 else t) for t in content_toks}
     total_w = sum(weights.values()) or 1.0
     q_first_person = bool(_FIRST_PERSON_RE.search(raw_query))
+    q_preserve_user = bool(preserve_user_ctx and q_first_person and not _ASSISTANT_REF_RE.search(raw_query))
     q_wants_num = bool(_NUM_QUERY_RE.search(raw_query))
 
     seg_roles: list[str] = []
@@ -1295,7 +1333,7 @@ def _make_extractive_snippet(
                 w_sum += weights[t]
         sc = w_sum / total_w
         if q_first_person and role == "user":
-            sc += user_turn_boost * (1.0 if matched else 0.12)
+            sc += user_turn_boost * (1.0 if matched else (0.75 if q_preserve_user else 0.12))
         if q_wants_num and _DIGIT_RE.search(seg):
             sc += 0.18 if matched else 0.08
         if idx == 0:
@@ -1338,10 +1376,18 @@ def _make_extractive_snippet(
             uncov = sum(weights[t] for t in seg_matched[i] if t not in covered_toks) / total_w
             is_adj = ((i - 1) in chosen_set or (i + 1) in chosen_set)
             adj_bonus = 0.09 if is_adj else 0.0
-            gain = 0.65 * seg_base_scores[i] + 0.55 * uncov + adj_bonus
+            is_user_turn = bool(q_preserve_user and seg_roles[i] == "user")
+            is_q_before_user = bool(
+                q_preserve_user
+                and (i + 1) in chosen_set
+                and seg_roles[i + 1] == "user"
+                and raw_segs[i].endswith("?")
+                and len(raw_segs[i]) <= 140
+            )
+            gain = 0.65 * seg_base_scores[i] + 0.55 * uncov + adj_bonus + (0.20 if is_q_before_user else 0.0)
             if chosen_idxs and not seg_matched[i]:
                 has_adj_num = is_adj and q_wants_num and bool(_DIGIT_RE.search(raw_segs[i]))
-                if not has_adj_num and (adj_bonus <= 0.0 or gain < 0.16):
+                if not has_adj_num and not is_user_turn and not is_q_before_user and (adj_bonus <= 0.0 or gain < 0.16):
                     continue
             if needs_trim:
                 gain *= 0.85
@@ -1394,7 +1440,484 @@ def _make_extractive_snippet(
     elif (clipped_start or chosen_idxs[0] > 0) and not joined.startswith("…"):
         prefix = "…"
     suffix = "…" if (clipped_end or chosen_idxs[-1] < len(raw_segs) - 1) and not joined.endswith("…") else ""
-    return prefix + joined + suffix
+    out = prefix + joined + suffix
+    if len(body) <= max_chars and len(out) >= len(body):
+        return body
+    return out
+
+
+def _queries_missing_entities(
+    ro: sqlite3.Connection, queries: list[str], where_sql: str, where_params: list[Any]
+) -> bool:
+    """True when every sub-query names distinctive entities and all of them are missing under the filter SQL."""
+    # Evaluate each sub-query independently to preserve start-of-string boundaries and avoid
+    # one unanswerable sub-query wiping out valid hits from sibling sub-queries in a batched call.
+    all_subqueries_missing = True
+    any_subquery_had_ents = False
+    for q_ent in queries:
+        if _RECOMMEND_QUERY_RE.search(q_ent):
+            all_subqueries_missing = False
+            break
+        ents = _extract_distinctive_entities(q_ent)
+        if not ents:
+            all_subqueries_missing = False
+            break
+        any_subquery_had_ents = True
+        missing, checked_n = _check_missing_entities_in_scope(ro, ents, where_sql, where_params)
+        if checked_n == 0 or len(missing) < checked_n:
+            all_subqueries_missing = False
+            break
+    return any_subquery_had_ents and all_subqueries_missing
+
+
+def _queries_missing_versions(
+    ro: sqlite3.Connection,
+    queries: list[str],
+    top_rows: list[sqlite3.Row],
+    where_sql: str,
+    where_params: list[Any],
+    kinds: list[str] | None,
+) -> bool:
+    """True when every sub-query carries version constraints and none is satisfied by top_rows or the filter SQL."""
+    all_ver_missing = True
+    any_had_ver = False
+    for q_ent in queries:
+        if _RECOMMEND_QUERY_RE.search(q_ent):
+            all_ver_missing = False
+            break
+        comps, stands = _extract_version_constraints(q_ent)
+        if not comps and not stands:
+            all_ver_missing = False
+            break
+        any_had_ver = True
+        if not _check_compound_version_missing(ro, q_ent, top_rows, where_sql, where_params, kinds):
+            all_ver_missing = False
+            break
+    return any_had_ver and all_ver_missing
+
+
+@dataclass
+class _CrossScopeRun:
+    """Inputs and outputs of one fail-closed sibling private-scope lookup."""
+
+    ro: sqlite3.Connection
+    queries: list[str]
+    query_toks_list: list[dict[str, Any]]
+    per_query_tokens: list[list[str]]
+    all_content_tokens: list[str]
+    idf_map: dict[str, float]
+    scopes: list[str]
+    state_out: list[dict[str, Any]]
+    since_iso: str | None
+    until_iso: str | None
+    include_state: bool
+    vector_index: Any
+    has_fast_vi: bool
+    cache_ver: Any
+    min_cos_floor: float
+    now_dt: datetime
+    strict_abstain_guard: bool
+    sib_scopes: list[str]
+    sib_where: str
+    sib_params: list[Any]
+    shared_hashes: set[bytes] = field(default_factory=set)
+    shared_fact_kv: set[tuple[str, str]] = field(default_factory=set)
+    cross_scope_related: list[dict[str, Any]] = field(default_factory=list)
+    cross_scope_state: list[dict[str, Any]] = field(default_factory=list)
+
+
+def _sibling_private_scopes(ro: sqlite3.Connection, scopes: list[str]) -> list[str]:
+    """Other private scopes (never 'personal') when every requested scope is private; else empty."""
+    req_vis_rows = ro.execute(
+        f"SELECT visibility FROM scopes WHERE scope IN ({','.join('?' for _ in scopes)})",
+        scopes,
+    ).fetchall()
+    all_req_private = bool(req_vis_rows) and all(str(r["visibility"]) == "private" for r in req_vis_rows)
+    if not all_req_private:
+        return []
+
+    sib_rows = ro.execute(
+        "SELECT scope FROM scopes WHERE visibility = 'private' ORDER BY scope ASC"
+    ).fetchall()
+    # Exclude 'personal' unless caller explicitly searched it, keeping HR/workstation notes isolated
+    sib_scopes = [
+        str(r["scope"])
+        for r in sib_rows
+        if str(r["scope"]) not in scopes and str(r["scope"]) != "personal"
+    ]
+    return sib_scopes
+
+
+def _load_shared_private_baselines(cs: _CrossScopeRun) -> None:
+    """Body hashes and fact (key, value) pairs standardized across >=2 private scopes (excluded from results)."""
+    if cs.has_fast_vi and cs.cache_ver is not None:
+        assert cs.vector_index is not None
+        cs.shared_hashes = cs.vector_index.get_shared_body_hashes_cached(cs.ro, cs.cache_ver)
+        cs.shared_fact_kv = cs.vector_index.get_shared_fact_kv_cached(cs.ro, cs.cache_ver)
+    else:
+        all_priv_scopes = list(cs.scopes) + list(cs.sib_scopes)
+        ph_ap = ",".join("?" for _ in all_priv_scopes)
+        cs.shared_hashes = {
+            bytes(r["body_sha256"])
+            for r in cs.ro.execute(
+                f"""
+                SELECT body_sha256 FROM events
+                WHERE scope IN ({ph_ap}) AND redacted_at IS NULL
+                  AND kind IN ('doc', 'decision', 'note') AND trust IN ('agent', 'user')
+                GROUP BY body_sha256 HAVING COUNT(DISTINCT scope) >= 2
+                """,
+                all_priv_scopes,
+            ).fetchall()
+        }
+        cs.shared_fact_kv = {
+            (str(r["key"]), str(r["value_json"]))
+            for r in cs.ro.execute(
+                f"""
+                SELECT key, value_json FROM facts
+                WHERE scope IN ({ph_ap}) AND deleted_at_ts IS NULL
+                GROUP BY key, value_json HAVING COUNT(DISTINCT scope) >= 2
+                """,
+                all_priv_scopes,
+            ).fetchall()
+        }
+
+
+def _sibling_channel_scores(cs: _CrossScopeRun) -> tuple[list[dict[int, float]], list[dict[int, float]], dict[int, tuple[int, int]], dict[str, float]]:
+    """Per-sub-query Porter + vector RRF over sibling scopes, with best cosines, spans and distance stats."""
+    sib_rrf_q: list[dict[int, float]] = [{} for _ in cs.queries]
+    sib_cos_q: list[dict[int, float]] = [{} for _ in cs.queries]
+    sib_spans: dict[int, tuple[int, int]] = {}
+    sib_best_cos: dict[int, float] = {}
+    sib_dstats: dict[str, float] = {"med": 0.0, "std": 0.05, "p90": 0.0, "n": 0}
+
+    sib_allowed_vec: set[int] = set()
+    if cs.vector_index is not None and not cs.has_fast_vi:
+        sv_rows = cs.ro.execute(f"SELECT e.seq FROM events e WHERE {cs.sib_where}", cs.sib_params).fetchall()
+        sib_allowed_vec = {int(r["seq"]) for r in sv_rows}
+
+    for qi, q in enumerate(cs.queries):
+        qtoks = cs.query_toks_list[qi]
+        sp_hits = _channel_porter(cs.ro, qtoks, cs.sib_where, cs.sib_params, top_k=40)
+        for r_i, s_seq in enumerate(sp_hits, start=1):
+            sib_rrf_q[qi][s_seq] = sib_rrf_q[qi].get(s_seq, 0.0) + 1.0 / (RRF_K + r_i)
+        if cs.vector_index is not None:
+            if cs.has_fast_vi:
+                sv_hits, sd, _ = cs.vector_index.search_fast(
+                    q,
+                    scopes=cs.sib_scopes,
+                    kinds=["doc", "decision", "note"],
+                    since_iso=cs.since_iso,
+                    until_iso=cs.until_iso,
+                    include_untrusted=False,
+                    top_k=240,
+                )
+                sib_dstats = sd
+            elif sib_allowed_vec:
+                sv_hits = cs.vector_index.search_with_spans(q, allowed_seqs=sib_allowed_vec, top_k=240)
+            else:
+                sv_hits = []
+            for r_i, (s_seq, s_cos, s_cs, s_ce) in enumerate(sv_hits, start=1):
+                if s_cos >= cs.min_cos_floor + 0.02:
+                    sib_rrf_q[qi][s_seq] = sib_rrf_q[qi].get(s_seq, 0.0) + 1.0 / (RRF_K + r_i)
+                    if s_cos > sib_cos_q[qi].get(s_seq, -1.0):
+                        sib_cos_q[qi][s_seq] = s_cos
+                    if s_cos > sib_best_cos.get(s_seq, -1.0):
+                        sib_best_cos[s_seq] = s_cos
+                        if s_ce > s_cs:
+                            sib_spans[s_seq] = (s_cs, s_ce)
+    return sib_rrf_q, sib_cos_q, sib_spans, sib_dstats
+
+
+def _promote_sibling_revisions(cs: _CrossScopeRun, all_sib_cands: list[int], sib_rrf_q: list[dict[int, float]], sib_cos_q: list[dict[int, float]]) -> None:
+    """Move superseded sibling candidates' RRF and cosine onto their latest revision."""
+    ssup_rows = cs.ro.execute(
+        f"SELECT old_seq, latest_seq FROM event_supersessions WHERE old_seq IN ({','.join('?' for _ in all_sib_cands)})",
+        all_sib_cands,
+    ).fetchall()
+    for sr in ssup_rows:
+        os_id, ls_id = int(sr["old_seq"]), int(sr["latest_seq"])
+        for qi in range(len(cs.queries)):
+            old_sc = sib_rrf_q[qi].pop(os_id, 0.0)
+            if old_sc > 0.0:
+                sib_rrf_q[qi][ls_id] = max(sib_rrf_q[qi].get(ls_id, 0.0), old_sc)
+            if os_id in sib_cos_q[qi]:
+                sib_cos_q[qi][ls_id] = max(sib_cos_q[qi].get(ls_id, -1.0), sib_cos_q[qi][os_id])
+
+
+def _sibling_pool(cs: _CrossScopeRun, sib_rrf_q: list[dict[int, float]], sib_spans: dict[int, tuple[int, int]]) -> tuple[list[sqlite3.Row], dict[int, Any], dict[int, int], Counter[str], dict[str, float]]:
+    """Fetch sibling candidate rows, their unit vectors, clone-cluster and subject-stem counts, and pool IDF."""
+    scands2 = sorted({s for d in sib_rrf_q for s in d})
+    sev_rows = cs.ro.execute(
+        f"""
+        SELECT e.seq, e.ts, e.scope, e.kind, e.trust, e.subject, e.tags, e.body, e.body_sha256
+        FROM events e
+        WHERE e.seq IN ({','.join('?' for _ in scands2)}) AND {cs.sib_where}
+        """,
+        [*scands2, *cs.sib_params],
+    ).fetchall()
+
+    s_stem_counts: Counter[str] = Counter()
+    for r in sev_rows:
+        st = _subject_stem(r["subject"])
+        if st:
+            s_stem_counts[st] += 1
+
+    sib_vec_cluster: dict[int, int] = {}
+    s_vecs: dict[int, Any] = {}
+    if cs.vector_index is not None and len(sev_rows) >= 2:
+        s_seqs_list = [int(r["seq"]) for r in sev_rows[:240]]
+        s_vecs = cs.vector_index.get_unit_vectors(s_seqs_list, best_spans=sib_spans)
+        s_vseqs = [s for s in s_seqs_list if s in s_vecs]
+        if len(s_vseqs) >= 2:
+            import numpy as np
+
+            svmat = np.vstack([s_vecs[s] for s in s_vseqs])
+            scounts = ((svmat @ svmat.T) >= MMR_CLONE_COSINE).sum(axis=1)
+            for s, cnt in zip(s_vseqs, scounts):
+                sib_vec_cluster[s] = int(cnt)
+
+    eff_idf = cs.idf_map
+    if not eff_idf and cs.all_content_tokens and sev_rows:
+        n_s = len(sev_rows)
+        stxts = [f"{r['subject'] or ''} {r['tags'] or ''} {str(r['body'])[:900]}".lower() for r in sev_rows]
+        eff_idf = {}
+        for tok in cs.all_content_tokens:
+            stem_tok = tok[: max(4, len(tok) - 2)] if len(tok) >= 5 else tok
+            df = sum(1 for txt in stxts if (tok in txt or (len(tok) >= 5 and stem_tok in txt)))
+            eff_idf[tok] = math.log(1.0 + (n_s + 1.0) / (df + 1.0))
+    return sev_rows, s_vecs, sib_vec_cluster, s_stem_counts, eff_idf
+
+
+def _score_sibling_rows(cs: _CrossScopeRun, sev_rows: list[sqlite3.Row], sib_rrf_q: list[dict[int, float]], sib_cos_q: list[dict[int, float]], sib_spans: dict[int, tuple[int, int]], sib_dstats: dict[str, float], sib_vec_cluster: dict[int, int], s_stem_counts: Counter[str], eff_idf: dict[str, float]) -> list[list[tuple[float, int, sqlite3.Row]]]:
+    """Gate and score non-boilerplate, non-clustered sibling rows per sub-query (coverage + cosine + RRF)."""
+    min_cov_gate = CROSS_SCOPE_ABSTAIN_MIN_COV if cs.strict_abstain_guard else CROSS_SCOPE_MIN_COV
+    min_cos_gate = cs.min_cos_floor + (
+        CROSS_SCOPE_ABSTAIN_MIN_COS_PAD if cs.strict_abstain_guard else CROSS_SCOPE_MIN_COS_PAD
+    )
+
+    per_q_sib: list[list[tuple[float, int, sqlite3.Row]]] = [[] for _ in cs.queries]
+    for r in sev_rows:
+        s_seq = int(r["seq"])
+        if bytes(r["body_sha256"]) in cs.shared_hashes:
+            continue
+        st = _subject_stem(r["subject"])
+        c_cnt = max(sib_vec_cluster.get(s_seq, 1), s_stem_counts.get(st, 1) if st else 1)
+        if c_cnt >= CLUSTER_DENSITY_THRESHOLD:
+            continue
+        s_body = str(r["body"])
+        sf = sib_spans.get(s_seq)
+        f_txt = s_body[sf[0] : sf[1]] if (sf and sf[1] > sf[0]) else s_body[:900]
+        full_txt = f"{r['subject'] or ''} {r['tags'] or ''} {f_txt}".lower()
+        for qi in range(len(cs.queries)):
+            base_rrf_q = sib_rrf_q[qi].get(s_seq, 0.0)
+            if base_rrf_q <= 0.0:
+                continue
+            q_toks = cs.query_toks_list[qi]["content_tokens"]
+            cov_q = _weighted_token_coverage(full_txt, q_toks, eff_idf) if q_toks else 0.0
+            cos_q = sib_cos_q[qi].get(s_seq, 0.0)
+            if cs.strict_abstain_guard:
+                z_sib = (cos_q - sib_dstats["med"]) / sib_dstats["std"] if sib_dstats["n"] >= 15 else 3.0
+                if cov_q < min_cov_gate and not (cos_q >= min_cos_gate and z_sib >= ABSTAIN_MIN_Z):
+                    continue
+            else:
+                if cov_q < min_cov_gate and cos_q < min_cos_gate:
+                    continue
+            concise_mult = 1.12 if (str(r["kind"]) in ("decision", "note") and len(s_body) <= 600) else 1.0
+            sc_val = (
+                base_rrf_q
+                + COSINE_SCORE_WEIGHT * max(0.0, cos_q - cs.min_cos_floor)
+                + COVERAGE_SCORE_WEIGHT * cov_q
+            ) * concise_mult
+            per_q_sib[qi].append((round(sc_val, 8), s_seq, r))
+
+    for qi in range(len(cs.queries)):
+        per_q_sib[qi].sort(key=lambda x: (-x[0], -x[1]))
+    return per_q_sib
+
+
+def _select_cross_related(cs: _CrossScopeRun, per_q_sib: list[list[tuple[float, int, sqlite3.Row]]], s_vecs: dict[int, Any], sib_spans: dict[int, tuple[int, int]], eff_idf: dict[str, float]) -> None:
+    """Round-robin across sub-queries by depth, deduping by seq, subject stem and vector clone, up to the cap."""
+    max_cross = min(4, max(3, len(cs.queries)))
+    seen_sib_stems: set[str] = set()
+    seen_sib_seqs: set[int] = set()
+    selected_sib_vecs: list[Any] = []
+    max_depth = max((len(lst) for lst in per_q_sib), default=0)
+    for depth in range(max_depth):
+        if len(cs.cross_scope_related) >= max_cross:
+            break
+        tier = [per_q_sib[qi][depth] for qi in range(len(cs.queries)) if depth < len(per_q_sib[qi])]
+        tier.sort(key=lambda x: (-x[0], -x[1]))
+        for _, s_seq, r in tier:
+            if len(cs.cross_scope_related) >= max_cross:
+                break
+            if s_seq in seen_sib_seqs:
+                continue
+            st = _subject_stem(r["subject"]) or f"seq:{s_seq}"
+            if st in seen_sib_stems:
+                continue
+            sv_cur = s_vecs.get(s_seq)
+            if sv_cur is not None and any(float(pv @ sv_cur) >= MMR_CLONE_COSINE for pv in selected_sib_vecs):
+                continue
+            seen_sib_seqs.add(s_seq)
+            seen_sib_stems.add(st)
+            if sv_cur is not None:
+                selected_sib_vecs.append(sv_cur)
+            cs.cross_scope_related.append(
+                {
+                    "ref": f"mem://{s_seq}",
+                    "seq": s_seq,
+                    "scope": str(r["scope"]),
+                    "kind": str(r["kind"]),
+                    "ts": _compact_ts(str(r["ts"])),
+                    "age": format_age(str(r["ts"]), cs.now_dt),
+                    "subject": str(r["subject"]) if r["subject"] else None,
+                    "snippet": _make_snippet(
+                        str(r["body"]),
+                        cs.all_content_tokens,
+                        max_chars=280,
+                        focus_span=sib_spans.get(s_seq),
+                        idf_map=eff_idf,
+                    ),
+                }
+            )
+
+
+def _cross_scope_related_events(cs: _CrossScopeRun) -> None:
+    """Sibling-scope related events: retrieve, promote revisions, score, and select diverse pointers."""
+    sib_rrf_q, sib_cos_q, sib_spans, sib_dstats = _sibling_channel_scores(cs)
+
+    all_sib_cands = sorted({s for d in sib_rrf_q for s in d})
+    if not all_sib_cands:
+        return
+    _promote_sibling_revisions(cs, all_sib_cands, sib_rrf_q, sib_cos_q)
+    sev_rows, s_vecs, sib_vec_cluster, s_stem_counts, eff_idf = _sibling_pool(cs, sib_rrf_q, sib_spans)
+    per_q_sib = _score_sibling_rows(
+        cs, sev_rows, sib_rrf_q, sib_cos_q, sib_spans, sib_dstats, sib_vec_cluster, s_stem_counts, eff_idf
+    )
+    _select_cross_related(cs, per_q_sib, s_vecs, sib_spans, eff_idf)
+
+
+def _cross_scope_facts(cs: _CrossScopeRun) -> None:
+    """Top sibling-scope facts not shared with or duplicating local state, plus their linked parent events."""
+    local_state_kv: set[tuple[str, str]] = {
+        (str(s["key"]), json.dumps(s["value"], sort_keys=True))
+        for s in cs.state_out
+    }
+
+    sf_rows = cs.ro.execute(
+        f"""
+        SELECT f.scope, f.key, f.value_json, f.asserted_seq, f.trust_rank, f.status, f.updated_ts,
+               coalesce(e.parent_seq, f.asserted_seq) AS group_seq,
+               coalesce(pe.subject, e.subject, '') AS ev_subject,
+               coalesce(pe.body, e.body, '') AS ev_body
+        FROM facts f
+        LEFT JOIN events e ON e.seq = f.asserted_seq AND e.redacted_at IS NULL
+        LEFT JOIN events pe ON pe.seq = e.parent_seq AND pe.redacted_at IS NULL
+        WHERE f.scope IN ({','.join('?' for _ in cs.sib_scopes)}) AND f.deleted_at_ts IS NULL
+        """,
+        cs.sib_scopes,
+    ).fetchall()
+    uniq_sf_rows = [
+        r
+        for r in sf_rows
+        if (str(r["key"]), str(r["value_json"])) not in cs.shared_fact_kv
+        and (str(r["key"]), json.dumps(json.loads(r["value_json"]), sort_keys=True)) not in local_state_kv
+    ]
+    sib_fsem: dict[tuple[str, str], float] = {}
+    sib_fact_min_cos = cs.min_cos_floor - 0.01
+    local_fact_prefixes = {
+        str(s["key"]).split(".", 1)[0]
+        for s in cs.state_out
+        if "." in str(s["key"])
+    }
+    if cs.vector_index is not None and uniq_sf_rows:
+        sf_inputs = [
+            (str(r["scope"]), str(r["key"]), str(r["value_json"]), f"{r['ev_subject']} {r['ev_body']}")
+            for r in uniq_sf_rows
+        ]
+        for q in cs.queries:
+            for fk_pair, sv in cs.vector_index.score_facts(q, sf_inputs).items():
+                if sv > sib_fsem.get(fk_pair, -1.0):
+                    sib_fsem[fk_pair] = sv
+
+    sf_raw: list[tuple[sqlite3.Row, float]] = []
+    sf_max_grp: dict[int, float] = {}
+    for r in uniq_sf_rows:
+        fk_pair = (str(r["scope"]), str(r["key"]))
+        kr = str(r["key"]).replace(".", " ").replace("_", " ").replace("-", " ")
+        ftxt = f"{kr} {r['key']} {r['value_json']} {r['ev_subject']} {r['ev_body']}".lower()
+        lcov = _best_weighted_coverage(ftxt, cs.per_query_tokens, cs.idf_map) if cs.per_query_tokens else 0.0
+        scos = sib_fsem.get(fk_pair, 0.0)
+        sbon = max(0.0, scos - sib_fact_min_cos) * 3.0 if scos >= sib_fact_min_cos else 0.0
+        pfx = str(r["key"]).split(".", 1)[0] if "." in str(r["key"]) else ""
+        pfx_bon = 0.08 if (pfx and pfx in local_fact_prefixes and scos >= sib_fact_min_cos - 0.02) else 0.0
+        rrel = lcov + sbon + pfx_bon
+        gs = int(r["group_seq"])
+        if rrel > sf_max_grp.get(gs, 0.0):
+            sf_max_grp[gs] = rrel
+        sf_raw.append((r, rrel))
+
+    sf_scored: list[tuple[float, sqlite3.Row]] = []
+    min_sf = 0.25 if cs.strict_abstain_guard else 0.14
+    for r, rrel in sf_raw:
+        eff = max(rrel, sf_max_grp.get(int(r["group_seq"]), 0.0) * 0.90)
+        if eff >= min_sf:
+            sf_scored.append((eff, r))
+    sf_scored.sort(key=lambda x: (-x[0], -int(x[1]["asserted_seq"])))
+    linked_parent_seqs: list[int] = []
+    for _, r in sf_scored[:3]:
+        cs.cross_scope_state.append(
+            {
+                "scope": str(r["scope"]),
+                "key": str(r["key"]),
+                "value": json.loads(r["value_json"]),
+                "asserted_seq": int(r["asserted_seq"]),
+                "trust": RANK_TO_TRUST[int(r["trust_rank"])],
+                "age": format_age(str(r["updated_ts"]), cs.now_dt),
+            }
+        )
+        g_seq = int(r["group_seq"])
+        if g_seq not in linked_parent_seqs:
+            linked_parent_seqs.append(g_seq)
+
+    _append_linked_parents(cs, linked_parent_seqs)
+
+
+def _append_linked_parents(cs: _CrossScopeRun, linked_parent_seqs: list[int]) -> None:
+    """Add the asserting parent events of surfaced sibling facts as related pointers (up to 4 total)."""
+    existing_cross_seqs = {int(x["seq"]) for x in cs.cross_scope_related}
+    missing_parents = [g for g in linked_parent_seqs if g not in existing_cross_seqs]
+    if missing_parents and len(cs.cross_scope_related) < 4:
+        ph_mp = ",".join("?" for _ in missing_parents)
+        mp_rows = cs.ro.execute(
+            f"""
+            SELECT e.seq, e.ts, e.scope, e.kind, e.subject, e.body, e.body_sha256
+            FROM events e
+            LEFT JOIN event_supersessions s ON s.old_seq = e.seq
+            WHERE e.seq IN ({ph_mp}) AND e.redacted_at IS NULL
+              AND e.trust IN ('agent', 'user')
+              AND e.kind IN ('doc', 'decision', 'note')
+              AND s.old_seq IS NULL
+            """,
+            missing_parents,
+        ).fetchall()
+        for mr in mp_rows:
+            if len(cs.cross_scope_related) >= 4:
+                break
+            if bytes(mr["body_sha256"]) in cs.shared_hashes:
+                continue
+            cs.cross_scope_related.append(
+                {
+                    "ref": f"mem://{int(mr['seq'])}",
+                    "seq": int(mr["seq"]),
+                    "scope": str(mr["scope"]),
+                    "kind": str(mr["kind"]),
+                    "ts": _compact_ts(str(mr["ts"])),
+                    "age": format_age(str(mr["ts"]), cs.now_dt),
+                    "subject": str(mr["subject"]) if mr["subject"] else None,
+                    "snippet": _make_snippet(str(mr["body"]), cs.all_content_tokens, max_chars=280),
+                }
+            )
 
 
 def _compute_cross_scope(
@@ -1418,26 +1941,7 @@ def _compute_cross_scope(
     strict_abstain_guard: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Fail-closed sibling private-scope lookup (strictly private->private, never personal/public)."""
-    cross_scope_related: list[dict[str, Any]] = []
-    cross_scope_state: list[dict[str, Any]] = []
-
-    req_vis_rows = ro.execute(
-        f"SELECT visibility FROM scopes WHERE scope IN ({','.join('?' for _ in scopes)})",
-        scopes,
-    ).fetchall()
-    all_req_private = bool(req_vis_rows) and all(str(r["visibility"]) == "private" for r in req_vis_rows)
-    if not all_req_private:
-        return [], []
-
-    sib_rows = ro.execute(
-        "SELECT scope FROM scopes WHERE visibility = 'private' ORDER BY scope ASC"
-    ).fetchall()
-    # Exclude 'personal' unless caller explicitly searched it, keeping HR/workstation notes isolated
-    sib_scopes = [
-        str(r["scope"])
-        for r in sib_rows
-        if str(r["scope"]) not in scopes and str(r["scope"]) != "personal"
-    ]
+    sib_scopes = _sibling_private_scopes(ro, scopes)
     if not sib_scopes:
         return [], []
 
@@ -1450,374 +1954,2331 @@ def _compute_cross_scope(
     )
 
     # When recovering from local private abstention, enforce the same missing-entity and version guards over sib_scopes
-    if strict_abstain_guard:
-        all_missing_ent = True
-        any_had_ent = False
-        for q_ent in queries:
-            if _RECOMMEND_QUERY_RE.search(q_ent):
-                all_missing_ent = False
-                break
-            ents = _extract_distinctive_entities(q_ent)
-            if not ents:
-                all_missing_ent = False
-                break
-            any_had_ent = True
-            missing, checked_n = _check_missing_entities_in_scope(ro, ents, sib_where, sib_params)
-            if checked_n == 0 or len(missing) < checked_n:
-                all_missing_ent = False
-                break
-        if any_had_ent and all_missing_ent:
-            return [], []
+    if strict_abstain_guard and (
+        _queries_missing_entities(ro, queries, sib_where, sib_params)
+        or _queries_missing_versions(ro, queries, [], sib_where, sib_params, ["doc", "decision", "note"])
+    ):
+        return [], []
 
-        all_missing_ver = True
-        any_had_ver = False
-        for q_ent in queries:
-            if _RECOMMEND_QUERY_RE.search(q_ent):
-                all_missing_ver = False
-                break
-            comps, stands = _extract_version_constraints(q_ent)
-            if not comps and not stands:
-                all_missing_ver = False
-                break
-            any_had_ver = True
-            if not _check_compound_version_missing(ro, q_ent, [], sib_where, sib_params, ["doc", "decision", "note"]):
-                all_missing_ver = False
-                break
-        if any_had_ver and all_missing_ver:
-            return [], []
+    cs = _CrossScopeRun(
+        ro=ro,
+        queries=queries,
+        query_toks_list=query_toks_list,
+        per_query_tokens=per_query_tokens,
+        all_content_tokens=all_content_tokens,
+        idf_map=idf_map,
+        scopes=scopes,
+        state_out=state_out,
+        since_iso=since_iso,
+        until_iso=until_iso,
+        include_state=include_state,
+        vector_index=vector_index,
+        has_fast_vi=has_fast_vi,
+        cache_ver=cache_ver,
+        min_cos_floor=min_cos_floor,
+        now_dt=now_dt,
+        strict_abstain_guard=strict_abstain_guard,
+        sib_scopes=sib_scopes,
+        sib_where=sib_where,
+        sib_params=sib_params,
+    )
+    _load_shared_private_baselines(cs)
+    _cross_scope_related_events(cs)
+    if include_state and (not strict_abstain_guard or cs.cross_scope_related):
+        _cross_scope_facts(cs)
+    return cs.cross_scope_related, cs.cross_scope_state
 
-    if has_fast_vi and cache_ver is not None:
-        assert vector_index is not None
-        shared_hashes = vector_index.get_shared_body_hashes_cached(ro, cache_ver)
-        shared_fact_kv = vector_index.get_shared_fact_kv_cached(ro, cache_ver)
+
+def _needs_prev_stitch(body: str) -> bool:
+    s = body.lstrip()
+    if not s or len(s) < 60:
+        return False
+    return s[0].islower() or s[0] in (",", ";", ")", "]", "—", "-")
+
+
+def _needs_next_stitch(body: str) -> bool:
+    s = body.rstrip()
+    if not s or len(s) < 180:
+        return False
+    return s[-1] not in (".", "!", "?", '"', "'", ")", "]", "`", "\n")
+
+
+def _stitch_output_neighbors(
+    ro: sqlite3.Connection,
+    rows_to_check: list[tuple[int, sqlite3.Row]],
+    where_sql: str,
+    where_params: list[Any],
+    include_superseded: bool,
+    *,
+    stitch_chars: int = STITCH_BOUNDARY_CHARS,
+) -> dict[int, str]:
+    """Repair mid-sentence chunk splits on final returned hits using trust-safe same-scope/same-minute seq±1."""
+    need_seqs: set[int] = set()
+    plan: list[tuple[int, sqlite3.Row, bool, bool]] = []
+    for sq, rr in rows_to_check:
+        if rr["subject"] is not None or str(rr["kind"]) not in ("note", "episode", "turn"):
+            continue
+        b = str(rr["body"])
+        np_s = _needs_prev_stitch(b)
+        nn_s = _needs_next_stitch(b)
+        if not np_s and not nn_s:
+            continue
+        plan.append((sq, rr, np_s, nn_s))
+        if np_s and sq > 1:
+            need_seqs.add(sq - 1)
+        if nn_s:
+            need_seqs.add(sq + 1)
+    if not need_seqs:
+        return {}
+    n_list = sorted(need_seqs)
+    ph = ",".join("?" for _ in n_list)
+    sup_f = (
+        ""
+        if include_superseded
+        else "AND NOT EXISTS (SELECT 1 FROM event_supersessions s WHERE s.old_seq = e.seq)"
+    )
+    nbr_map: dict[int, sqlite3.Row] = {}
+    for nr in ro.execute(
+        f"""
+        SELECT e.seq, e.ts, e.scope, e.trust, e.kind, e.subject, e.body
+        FROM events e
+        WHERE e.seq IN ({ph}) AND {where_sql} {sup_f}
+        """,
+        [*n_list, *where_params],
+    ).fetchall():
+        nbr_map[int(nr["seq"])] = nr
+
+    out: dict[int, str] = {}
+    for sq, rr, np_s, nn_s in plan:
+        cur_scope = str(rr["scope"])
+        cur_min = str(rr["ts"])[:16]
+        cur_kind = str(rr["kind"])
+        cur_rank = TRUST_RANK.get(str(rr["trust"]), 0)
+        b = str(rr["body"])
+        pre_txt = ""
+        post_txt = ""
+        if np_s:
+            pr = nbr_map.get(sq - 1)
+            if (
+                pr is not None
+                and str(pr["scope"]) == cur_scope
+                and str(pr["ts"])[:16] == cur_min
+                and str(pr["kind"]) == cur_kind
+                and pr["subject"] is None
+                and TRUST_RANK.get(str(pr["trust"]), 0) >= cur_rank
+            ):
+                pb = str(pr["body"]).rstrip()
+                tail = pb[-stitch_chars:] if len(pb) > stitch_chars else pb
+                last_brk = max(tail.rfind("\n"), tail.rfind(". "), tail.rfind("! "), tail.rfind("? "))
+                if last_brk >= 0:
+                    cand_t = tail[last_brk + 1 :].lstrip()
+                    if len(cand_t) >= 8:
+                        tail = cand_t
+                elif len(pb) > stitch_chars:
+                    sp = tail.find(" ")
+                    if 0 < sp < 40:
+                        tail = tail[sp + 1 :]
+                pre_txt = tail + " "
+        if nn_s:
+            nr = nbr_map.get(sq + 1)
+            if (
+                nr is not None
+                and str(nr["scope"]) == cur_scope
+                and str(nr["ts"])[:16] == cur_min
+                and str(nr["kind"]) == cur_kind
+                and nr["subject"] is None
+                and TRUST_RANK.get(str(nr["trust"]), 0) >= cur_rank
+            ):
+                nb = str(nr["body"]).lstrip()
+                head = nb[:stitch_chars] if len(nb) > stitch_chars else nb
+                if len(nb) > stitch_chars:
+                    sp = head.rfind(" ")
+                    if sp > stitch_chars - 40:
+                        head = head[:sp]
+                post_txt = " " + head
+        if pre_txt or post_txt:
+            out[sq] = pre_txt + b + post_txt
+    return out
+
+
+def _sigmoid(x: float) -> float:
+    if x >= 0.0:
+        z = math.exp(-x)
+        return 1.0 / (1.0 + z)
+    z = math.exp(x)
+    return z / (1.0 + z)
+
+
+def _format_rerank_passage(
+    r: sqlite3.Row,
+    *,
+    seq: int,
+    best_spans: dict[int, tuple[int, int]],
+    sup_text_hint: dict[int, str],
+    content_tokens: list[str],
+    idf_map: dict[str, float],
+    raw_query: str,
+    max_chars: int = RERANK_MAX_PASSAGE_CHARS,
+) -> str:
+    """Format a candidate row for Stage-2 local ONNX cross-encoder scoring (date + subject + extractive core)."""
+    body_str = str(r["body"])
+    sub = str(r["subject"] or "").strip()
+    date_prefix = f"[Date: {str(r['ts'])[:10]}] "
+    sub_prefix = f"{sub}: " if sub else ""
+    hint = sup_text_hint.get(seq, "")
+    if len(body_str) <= max_chars:
+        text_part = body_str
     else:
-        all_priv_scopes = list(scopes) + list(sib_scopes)
-        ph_ap = ",".join("?" for _ in all_priv_scopes)
-        shared_hashes = {
-            bytes(r["body_sha256"])
-            for r in ro.execute(
-                f"""
-                SELECT body_sha256 FROM events
-                WHERE scope IN ({ph_ap}) AND redacted_at IS NULL
-                  AND kind IN ('doc', 'decision', 'note') AND trust IN ('agent', 'user')
-                GROUP BY body_sha256 HAVING COUNT(DISTINCT scope) >= 2
-                """,
-                all_priv_scopes,
-            ).fetchall()
-        }
-        shared_fact_kv = {
-            (str(r["key"]), str(r["value_json"]))
-            for r in ro.execute(
-                f"""
-                SELECT key, value_json FROM facts
-                WHERE scope IN ({ph_ap}) AND deleted_at_ts IS NULL
-                GROUP BY key, value_json HAVING COUNT(DISTINCT scope) >= 2
-                """,
-                all_priv_scopes,
-            ).fetchall()
-        }
+        text_part = _make_extractive_snippet(
+            body_str,
+            content_tokens,
+            max_chars=max_chars,
+            trigger_chars=max_chars,
+            focus_span=best_spans.get(seq),
+            idf_map=idf_map,
+            raw_query=raw_query,
+            user_turn_boost=EXTRACTIVE_USER_TURN_BOOST,
+        )
+    if hint:
+        return f"{date_prefix}{sub_prefix}{text_part} [Updates: {hint[:160]}]"
+    return f"{date_prefix}{sub_prefix}{text_part}"
 
-    local_state_kv: set[tuple[str, str]] = {
-        (str(s["key"]), json.dumps(s["value"], sort_keys=True))
-        for s in state_out
+
+@dataclass
+class _QuerySignals:
+    """Per-call query analysis: normalized sub-queries, tokens, time bounds, cursor and intent cues."""
+
+    queries: list[str]
+    query_toks_list: list[dict[str, Any]]
+    per_query_tokens: list[list[str]]
+    raw_q_joined: str
+    since_iso: str | None
+    until_iso: str | None
+    cursor_key: tuple[float, int] | None
+    q_months: Any
+    q_seasons: Any
+    q_years: Any
+    q_exact_dates: Any
+    has_time_target: bool
+    is_temporal_qa: bool
+    is_when_event_q: bool
+    q_first_person_user: bool
+    q_has_neg_cue: bool
+    is_broad_multiday_q: bool
+    is_multi_ev_q: bool
+
+
+def _default_dist_stats() -> dict[str, float]:
+    """Neutral vector-distance stats used until a vector channel reports real ones."""
+    return {"med": 0.0, "std": 0.05, "p90": 0.0, "n": 0}
+
+
+@dataclass
+class _SearchRun:
+    """Mutable per-call pipeline state threaded through the search_memory stages."""
+
+    # Call parameters (normalized)
+    db: Database
+    principal: AuthPrincipal
+    scope: str | list[str] | None
+    kinds: list[str] | None
+    mode: str
+    include_state: bool
+    include_superseded: bool
+    include_untrusted: bool
+    budget_tokens: int
+    limit: int
+    vector_index: VectorIndex | None
+    reranker: Any | None
+    sig: _QuerySignals
+    t0: float
+    now_dt: datetime
+    has_fast_vi: bool
+    has_centered_vi: bool
+    # Scope resolution
+    ro: Any = None
+    scopes: list[str] = field(default_factory=list)
+    public_repo_locked: bool = False
+    cache_ver: tuple[int, int, int, int, int] | None = None
+    multi_priv: bool = False
+    # Response accumulators
+    channels_used: list[str] = field(default_factory=list)
+    state_out: list[dict[str, Any]] = field(default_factory=list)
+    conflicts_out: list[dict[str, Any]] = field(default_factory=list)
+    state_tokens: int = 0
+    shadowed_superseded: list[dict[str, int]] = field(default_factory=list)
+    # Candidate channels and RRF fusion
+    where_sql: str = ""
+    where_params: list[Any] = field(default_factory=list)
+    rrf_scores: dict[int, float] = field(default_factory=dict)
+    bm25_scores: dict[int, float] = field(default_factory=dict)
+    porter_and_seqs: set[int] = field(default_factory=set)
+    exact_hit_seqs: set[int] = field(default_factory=set)
+    max_cos: float | None = None
+    max_z: float | None = None
+    best_dist_stats: dict[str, float] = field(default_factory=_default_dist_stats)
+    all_content_tokens: list[str] = field(default_factory=list)
+    vec_allowed_seqs: set[int] | None = None
+    best_spans: dict[int, tuple[int, int]] = field(default_factory=dict)
+    best_cos_by_seq: dict[int, float] = field(default_factory=dict)
+    best_z_by_seq: dict[int, float] = field(default_factory=dict)
+    raw_vec_cands: list[tuple[int, int, int]] = field(default_factory=list)
+    raw_vec_seen: set[int] = field(default_factory=set)
+    qvecs_list: list[Any] = field(default_factory=list)
+    center_bundle: tuple | None = None
+    min_cos_floor: float = 0.30
+    # Candidate pool
+    ev_rows: list[sqlite3.Row] = field(default_factory=list)
+    sup_text_hint: dict[int, str] = field(default_factory=dict)
+    cand_focus_texts: dict[int, str] = field(default_factory=dict)
+    stem_pool_counts: Counter[str] = field(default_factory=Counter)
+    pool_has_role_tags: bool = False
+    idf_map: dict[str, float] = field(default_factory=dict)
+    cand_vecs: dict[int, Any] = field(default_factory=dict)
+    vec_cluster_size: dict[int, int] = field(default_factory=dict)
+    vec_cluster_size_strict: dict[int, int] = field(default_factory=dict)
+    shared_body_hashes: set[bytes] = field(default_factory=set)
+    tcache: dict[int, TemporalEntry] | None = None
+    eff_cos_floor: float = 0.0
+    # Scoring and reranking
+    scored_items: list[tuple[float, int, sqlite3.Row]] = field(default_factory=list)
+    dense_seqs: set[int] = field(default_factory=set)
+    cand_cluster_size: dict[int, int] = field(default_factory=dict)
+    cand_spec_mult: dict[int, float] = field(default_factory=dict)
+    cand_is_neg: dict[int, bool] = field(default_factory=dict)
+    rescued_by_ce: bool = False
+    reranker_fired: bool = False
+    ce_z_by_seq: dict[int, float] = field(default_factory=dict)
+    is_short_atomic_pool: bool = False
+    # Diversity, ordering and slicing
+    primary_items: list[tuple[float, int, sqlite3.Row]] = field(default_factory=list)
+    deferred_clones: list[tuple[float, int, sqlite3.Row]] = field(default_factory=list)
+    raw_score_by_seq: dict[int, float] = field(default_factory=dict)
+    pre_submod_dominant_top1: bool = False
+    diverse_items: list[tuple[float, int, sqlite3.Row]] = field(default_factory=list)
+    has_more_beyond_slice: bool = False
+
+
+def _analyze_query(
+    query: str | list[str], *, mode: str, since: str | None, until: str | None, cursor: str | None
+) -> _QuerySignals:
+    """Normalize and tokenize sub-queries, parse time bounds/cursor, and detect temporal/negation/intent cues."""
+    queries = [query] if isinstance(query, str) else list(query)
+    queries = [q.strip() for q in queries if isinstance(q, str) and q.strip()]
+    if not queries:
+        raise MemdError("INVALID_QUERY", "query must be non-empty")
+    if len(queries) > 4:
+        raise MemdError("TOO_MANY_QUERIES", "At most 4 queries allowed per mem_search call")
+
+    query_toks_list = [tokenize_query(q) for q in queries]
+    per_query_tokens = [qt["content_tokens"] for qt in query_toks_list if qt["content_tokens"]]
+    raw_q_joined = " ".join(queries)
+
+    since_iso = parse_time_bound(since)
+    until_iso = parse_time_bound(until)
+    cursor_key = _decode_cursor(cursor)
+
+    q_months, q_seasons, q_years = (
+        extract_query_time_targets(raw_q_joined)
+        if mode != "grep"
+        else (set(), set(), set())
+    )
+    q_exact_dates = extract_exact_dates(raw_q_joined) if mode != "grep" else []
+    has_time_target = bool(q_months or q_seasons or q_years or q_exact_dates)
+    return _QuerySignals(
+        queries=queries,
+        query_toks_list=query_toks_list,
+        per_query_tokens=per_query_tokens,
+        raw_q_joined=raw_q_joined,
+        since_iso=since_iso,
+        until_iso=until_iso,
+        cursor_key=cursor_key,
+        q_months=q_months,
+        q_seasons=q_seasons,
+        q_years=q_years,
+        q_exact_dates=q_exact_dates,
+        has_time_target=has_time_target,
+        is_temporal_qa=is_temporal_query(raw_q_joined, has_time_target),
+        is_when_event_q=bool(
+            not has_time_target
+            and mode != "grep"
+            and _WHEN_EVENT_Q_RE.search(raw_q_joined)
+        ),
+        q_first_person_user=bool(
+            _FIRST_PERSON_RE.search(raw_q_joined)
+            and not _ASSISTANT_REF_RE.search(raw_q_joined)
+        ),
+        q_has_neg_cue=bool(
+            mode != "grep"
+            and (_QUERY_NEG_EXPLICIT_RE.search(raw_q_joined) or _QUERY_NEG_IMPLICIT_RE.search(raw_q_joined))
+        ),
+        is_broad_multiday_q=bool(_BROAD_MULTI_DAY_Q_RE.search(raw_q_joined)),
+        is_multi_ev_q=bool(_MULTI_EVIDENCE_Q_RE.search(raw_q_joined)),
+    )
+
+
+def _resolve_scopes(c: _SearchRun) -> bool:
+    """Resolve the principal's allowed scopes, sync the vector cache version and detect multi-private setups."""
+    c.scopes, c.public_repo_locked = resolve_allowed_scopes(
+        c.ro,
+        c.principal,
+        c.scope,
+        include_global_for_private=False,
+        allow_all_when_none=True,
+    )
+    if not c.scopes:
+        return False
+    if c.has_fast_vi:
+        assert c.vector_index is not None
+        c.cache_ver = c.vector_index.sync_and_get_version(c.ro)
+    c.multi_priv = _has_multiple_private_scopes(c.ro, c.vector_index, c.cache_ver)
+    return True
+
+
+def _empty_scope_result(c: _SearchRun) -> dict[str, Any]:
+    """Abstained response when the principal may read no scope at all."""
+    return {
+        "abstained": True,
+        "channels_used": [],
+        "tainted_session": is_tainted_conn(c.ro, c.principal),
+        "state": [],
+        "hits": [],
+        "shadowed_superseded": [],
+        "conflicts": [],
+        "truncated": False,
+        "latency_ms": round((time.perf_counter() - c.t0) * 1000.0, 2),
     }
 
-    sib_rrf_q: list[dict[int, float]] = [{} for _ in queries]
-    sib_cos_q: list[dict[int, float]] = [{} for _ in queries]
-    sib_spans: dict[int, tuple[int, int]] = {}
-    sib_best_cos: dict[int, float] = {}
-    sib_dstats: dict[str, float] = {"med": 0.0, "std": 0.05, "p90": 0.0, "n": 0}
 
-    sib_allowed_vec: set[int] = set()
-    if vector_index is not None and not has_fast_vi:
-        sv_rows = ro.execute(f"SELECT e.seq FROM events e WHERE {sib_where}", sib_params).fetchall()
-        sib_allowed_vec = {int(r["seq"]) for r in sv_rows}
+def _l0_fact_semantic_scores(c: _SearchRun, frows: list[sqlite3.Row]) -> tuple[dict[tuple[str, str], float], float]:
+    """Best per-fact cosine across sub-queries via the in-RAM VectorIndex, plus the semantic floor."""
+    fact_sem_scores: dict[tuple[str, str], float] = {}
+    fact_min_cos = 0.61
+    if c.vector_index is not None and frows and c.mode != "grep":
+        fact_min_cos = float(getattr(c.vector_index.embedder, "min_cosine", 0.30)) + 0.03
+        fact_inputs = [
+            (
+                str(r["scope"]),
+                str(r["key"]),
+                str(r["value_json"]),
+                f"{r['ev_subject']} {r['ev_body']}",
+            )
+            for r in frows
+        ]
+        for q in c.sig.queries:
+            q_scores = c.vector_index.score_facts(q, fact_inputs)
+            for fk_pair, sc_val in q_scores.items():
+                if sc_val > fact_sem_scores.get(fk_pair, -1.0):
+                    fact_sem_scores[fk_pair] = sc_val
+    return fact_sem_scores, fact_min_cos
 
-    for qi, q in enumerate(queries):
-        qtoks = query_toks_list[qi]
-        sp_hits = _channel_porter(ro, qtoks, sib_where, sib_params, top_k=40)
-        for r_i, s_seq in enumerate(sp_hits, start=1):
-            sib_rrf_q[qi][s_seq] = sib_rrf_q[qi].get(s_seq, 0.0) + 1.0 / (RRF_K + r_i)
-        if vector_index is not None:
-            if has_fast_vi:
-                sv_hits, sd, _ = vector_index.search_fast(
-                    q,
-                    scopes=sib_scopes,
-                    kinds=["doc", "decision", "note"],
-                    since_iso=since_iso,
-                    until_iso=until_iso,
-                    include_untrusted=False,
-                    top_k=240,
-                )
-                sib_dstats = sd
-            elif sib_allowed_vec:
-                sv_hits = vector_index.search_with_spans(q, allowed_seqs=sib_allowed_vec, top_k=240)
-            else:
-                sv_hits = []
-            for r_i, (s_seq, s_cos, s_cs, s_ce) in enumerate(sv_hits, start=1):
-                if s_cos >= min_cos_floor + 0.02:
-                    sib_rrf_q[qi][s_seq] = sib_rrf_q[qi].get(s_seq, 0.0) + 1.0 / (RRF_K + r_i)
-                    if s_cos > sib_cos_q[qi].get(s_seq, -1.0):
-                        sib_cos_q[qi][s_seq] = s_cos
-                    if s_cos > sib_best_cos.get(s_seq, -1.0):
-                        sib_best_cos[s_seq] = s_cos
-                        if s_ce > s_cs:
-                            sib_spans[s_seq] = (s_cs, s_ce)
 
-    all_sib_cands = sorted({s for d in sib_rrf_q for s in d})
-    if all_sib_cands:
-        ssup_rows = ro.execute(
-            f"SELECT old_seq, latest_seq FROM event_supersessions WHERE old_seq IN ({','.join('?' for _ in all_sib_cands)})",
-            all_sib_cands,
-        ).fetchall()
-        for sr in ssup_rows:
-            os_id, ls_id = int(sr["old_seq"]), int(sr["latest_seq"])
-            for qi in range(len(queries)):
-                old_sc = sib_rrf_q[qi].pop(os_id, 0.0)
-                if old_sc > 0.0:
-                    sib_rrf_q[qi][ls_id] = max(sib_rrf_q[qi].get(ls_id, 0.0), old_sc)
-                if os_id in sib_cos_q[qi]:
-                    sib_cos_q[qi][ls_id] = max(sib_cos_q[qi].get(ls_id, -1.0), sib_cos_q[qi][os_id])
+def _l0_shared_fact_kv(c: _SearchRun, frows: list[sqlite3.Row]) -> set[tuple[str, str]]:
+    """(key, value) pairs standardized across >=2 private scopes, to down-weight as baseline facts (fail-closed)."""
+    local_shared_fact_kv: set[tuple[str, str]] = set()
+    if not c.public_repo_locked and c.multi_priv and len(frows) > 8:
+        if c.has_fast_vi and c.cache_ver is not None:
+            assert c.vector_index is not None
+            local_shared_fact_kv = c.vector_index.get_shared_fact_kv_cached(c.ro, c.cache_ver)
+        else:
+            local_shared_fact_kv = {
+                (str(r["key"]), str(r["value_json"]))
+                for r in c.ro.execute(
+                    """
+                    SELECT f.key, f.value_json
+                    FROM facts f
+                    JOIN scopes s ON s.scope = f.scope
+                    WHERE s.visibility = 'private' AND f.deleted_at_ts IS NULL
+                    GROUP BY f.key, f.value_json HAVING COUNT(DISTINCT f.scope) >= 2
+                    """
+                ).fetchall()
+            }
+    return local_shared_fact_kv
 
-        scands2 = sorted({s for d in sib_rrf_q for s in d})
-        sev_rows = ro.execute(
-            f"""
-            SELECT e.seq, e.ts, e.scope, e.kind, e.trust, e.subject, e.tags, e.body, e.body_sha256
-            FROM events e
-            WHERE e.seq IN ({','.join('?' for _ in scands2)}) AND {sib_where}
-            """,
-            [*scands2, *sib_params],
-        ).fetchall()
 
-        s_stem_counts: Counter[str] = Counter()
-        for r in sev_rows:
-            st = _subject_stem(r["subject"])
-            if st:
-                s_stem_counts[st] += 1
+def _rank_l0_facts(c: _SearchRun) -> list[tuple[tuple[int, float, int, int, int], sqlite3.Row]]:
+    """Score active facts lexically and semantically (with sibling-assertion cohesion) and sort them."""
+    ph = ",".join("?" for _ in c.scopes)
+    frows = c.ro.execute(
+        f"""
+        SELECT f.scope, f.key, f.value_json, f.asserted_seq, f.trust_rank, f.status,
+               f.contender_seq, f.pinned, f.updated_ts,
+               coalesce(e.parent_seq, f.asserted_seq) AS group_seq,
+               coalesce(pe.subject, e.subject, '') AS ev_subject,
+               coalesce(pe.body, e.body, '') AS ev_body
+        FROM facts f
+        LEFT JOIN events e ON e.seq = f.asserted_seq AND e.redacted_at IS NULL
+        LEFT JOIN events pe ON pe.seq = e.parent_seq AND pe.redacted_at IS NULL
+        WHERE f.scope IN ({ph}) AND f.deleted_at_ts IS NULL
+        """,
+        c.scopes,
+    ).fetchall()
 
-        sib_vec_cluster: dict[int, int] = {}
-        s_vecs: dict[int, Any] = {}
-        if vector_index is not None and len(sev_rows) >= 2:
-            s_seqs_list = [int(r["seq"]) for r in sev_rows[:240]]
-            s_vecs = vector_index.get_unit_vectors(s_seqs_list, best_spans=sib_spans)
-            s_vseqs = [s for s in s_seqs_list if s in s_vecs]
-            if len(s_vseqs) >= 2:
-                import numpy as np
+    # Semantic scoring over active facts via in-RAM VectorIndex (cached, <0.1ms steady-state)
+    fact_sem_scores, fact_min_cos = _l0_fact_semantic_scores(c, frows)
+    # Down-weight multi-scope standardized baseline facts so scope-unique facts stay sharp (fail-closed!)
+    local_shared_fact_kv = _l0_shared_fact_kv(c, frows)
 
-                svmat = np.vstack([s_vecs[s] for s in s_vseqs])
-                scounts = ((svmat @ svmat.T) >= MMR_CLONE_COSINE).sum(axis=1)
-                for s, cnt in zip(s_vseqs, scounts):
-                    sib_vec_cluster[s] = int(cnt)
+    raw_fact_rel: list[tuple[sqlite3.Row, float, int, int]] = []
+    max_rel_by_seq: dict[int, float] = {}
+    for r in frows:
+        fk_pair = (str(r["scope"]), str(r["key"]))
+        # Match against key, value, and asserting event text (NOT scope name, avoiding routine-fact floods!)
+        key_readable = str(r["key"]).replace(".", " ").replace("_", " ").replace("-", " ")
+        fact_text = f"{key_readable} {r['key']} {r['value_json']} {r['ev_subject']} {r['ev_body']}".lower()
+        lex_cov = _best_token_coverage(fact_text, c.sig.per_query_tokens) if c.sig.per_query_tokens else 0.0
+        sem_cos = fact_sem_scores.get(fk_pair, 0.0)
+        sem_bonus = max(0.0, sem_cos - fact_min_cos) * 2.8 if sem_cos >= fact_min_cos else 0.0
+        rel_score = lex_cov + sem_bonus
+        if (str(r["key"]), str(r["value_json"])) in local_shared_fact_kv:
+            rel_score *= 0.60
+        is_contested = 1 if r["status"] == "contested" else 0
+        is_pinned = 1 if bool(r["pinned"]) else 0
+        gseq = int(r["group_seq"])
+        if rel_score > max_rel_by_seq.get(gseq, 0.0):
+            max_rel_by_seq[gseq] = rel_score
+        raw_fact_rel.append((r, rel_score, is_contested, is_pinned))
 
-        eff_idf = idf_map
-        if not eff_idf and all_content_tokens and sev_rows:
-            n_s = len(sev_rows)
-            stxts = [f"{r['subject'] or ''} {r['tags'] or ''} {str(r['body'])[:900]}".lower() for r in sev_rows]
-            eff_idf = {}
-            for tok in all_content_tokens:
-                stem_tok = tok[: max(4, len(tok) - 2)] if len(tok) >= 5 else tok
-                df = sum(1 for txt in stxts if (tok in txt or (len(tok) >= 5 and stem_tok in txt)))
-                eff_idf[tok] = math.log(1.0 + (n_s + 1.0) / (df + 1.0))
-
-        min_cov_gate = CROSS_SCOPE_ABSTAIN_MIN_COV if strict_abstain_guard else CROSS_SCOPE_MIN_COV
-        min_cos_gate = min_cos_floor + (
-            CROSS_SCOPE_ABSTAIN_MIN_COS_PAD if strict_abstain_guard else CROSS_SCOPE_MIN_COS_PAD
+    scored_facts: list[tuple[tuple[int, float, int, int, int], sqlite3.Row]] = []
+    for r, rel_score, is_contested, is_pinned in raw_fact_rel:
+        # Sibling-assertion cohesion: facts asserted in the same parent decision stay grouped when one matches
+        sib_rel = max_rel_by_seq.get(int(r["group_seq"]), 0.0)
+        eff_rel = max(rel_score, sib_rel * 0.80 if sib_rel >= 0.20 else 0.0)
+        if not (is_contested or eff_rel >= 0.20 or (is_pinned and (eff_rel >= 0.08 or len(frows) <= 10))):
+            continue
+        scored_facts.append(
+            ((is_contested, round(eff_rel, 4), is_pinned, int(r["trust_rank"]), int(r["asserted_seq"])), r)
         )
 
-        per_q_sib: list[list[tuple[float, int, sqlite3.Row]]] = [[] for _ in queries]
-        for r in sev_rows:
-            s_seq = int(r["seq"])
-            if bytes(r["body_sha256"]) in shared_hashes:
-                continue
-            st = _subject_stem(r["subject"])
-            c_cnt = max(sib_vec_cluster.get(s_seq, 1), s_stem_counts.get(st, 1) if st else 1)
-            if c_cnt >= CLUSTER_DENSITY_THRESHOLD:
-                continue
-            s_body = str(r["body"])
-            sf = sib_spans.get(s_seq)
-            f_txt = s_body[sf[0] : sf[1]] if (sf and sf[1] > sf[0]) else s_body[:900]
-            full_txt = f"{r['subject'] or ''} {r['tags'] or ''} {f_txt}".lower()
-            for qi in range(len(queries)):
-                base_rrf_q = sib_rrf_q[qi].get(s_seq, 0.0)
-                if base_rrf_q <= 0.0:
-                    continue
-                q_toks = query_toks_list[qi]["content_tokens"]
-                cov_q = _weighted_token_coverage(full_txt, q_toks, eff_idf) if q_toks else 0.0
-                cos_q = sib_cos_q[qi].get(s_seq, 0.0)
-                if strict_abstain_guard:
-                    z_sib = (cos_q - sib_dstats["med"]) / sib_dstats["std"] if sib_dstats["n"] >= 15 else 3.0
-                    if cov_q < min_cov_gate and not (cos_q >= min_cos_gate and z_sib >= ABSTAIN_MIN_Z):
-                        continue
-                else:
-                    if cov_q < min_cov_gate and cos_q < min_cos_gate:
-                        continue
-                concise_mult = 1.12 if (str(r["kind"]) in ("decision", "note") and len(s_body) <= 600) else 1.0
-                sc_val = (
-                    base_rrf_q
-                    + COSINE_SCORE_WEIGHT * max(0.0, cos_q - min_cos_floor)
-                    + COVERAGE_SCORE_WEIGHT * cov_q
-                ) * concise_mult
-                per_q_sib[qi].append((round(sc_val, 8), s_seq, r))
+    scored_facts.sort(key=lambda x: x[0], reverse=True)
+    return scored_facts
 
-        for qi in range(len(queries)):
-            per_q_sib[qi].sort(key=lambda x: (-x[0], -x[1]))
 
-        max_cross = min(4, max(3, len(queries)))
-        seen_sib_stems: set[str] = set()
-        seen_sib_seqs: set[int] = set()
-        selected_sib_vecs: list[Any] = []
-        max_depth = max((len(lst) for lst in per_q_sib), default=0)
-        for depth in range(max_depth):
-            if len(cross_scope_related) >= max_cross:
-                break
-            tier = [per_q_sib[qi][depth] for qi in range(len(queries)) if depth < len(per_q_sib[qi])]
-            tier.sort(key=lambda x: (-x[0], -x[1]))
-            for _, s_seq, r in tier:
-                if len(cross_scope_related) >= max_cross:
-                    break
-                if s_seq in seen_sib_seqs:
-                    continue
-                st = _subject_stem(r["subject"]) or f"seq:{s_seq}"
-                if st in seen_sib_stems:
-                    continue
-                sv_cur = s_vecs.get(s_seq)
-                if sv_cur is not None and any(float(pv @ sv_cur) >= MMR_CLONE_COSINE for pv in selected_sib_vecs):
-                    continue
-                seen_sib_seqs.add(s_seq)
-                seen_sib_stems.add(st)
-                if sv_cur is not None:
-                    selected_sib_vecs.append(sv_cur)
-                cross_scope_related.append(
-                    {
-                        "ref": f"mem://{s_seq}",
-                        "seq": s_seq,
-                        "scope": str(r["scope"]),
-                        "kind": str(r["kind"]),
-                        "ts": _compact_ts(str(r["ts"])),
-                        "age": format_age(str(r["ts"]), now_dt),
-                        "subject": str(r["subject"]) if r["subject"] else None,
-                        "snippet": _make_snippet(
-                            str(r["body"]),
-                            all_content_tokens,
-                            max_chars=280,
-                            focus_span=sib_spans.get(s_seq),
-                            idf_map=eff_idf,
-                        ),
-                    }
+def _emit_l0_state(c: _SearchRun, scored_facts: list[tuple[tuple[int, float, int, int, int], sqlite3.Row]]) -> None:
+    """Emit ranked facts (and contested-fact conflicts) into the state payload within 30% of the token budget."""
+    state_budget = int(c.budget_tokens * 0.30)
+    for f_idx, (_, r) in enumerate(scored_facts):
+        if len(c.state_out) >= 6 and r["status"] != "contested":
+            break
+        if r["status"] == "contested":
+            seqs_c = [int(r["asserted_seq"])]
+            if r["contender_seq"] is not None:
+                seqs_c.append(int(r["contender_seq"]))
+            c.conflicts_out.append({"key": f"{r['scope']}/{r['key']}", "seqs": seqs_c})
+        if f_idx < 5:
+            if c.has_fast_vi and c.cache_ver is not None:
+                assert c.vector_index is not None
+                newer_seqs = c.vector_index.get_newer_related_cached(
+                    c.ro, c.cache_ver, str(r["scope"]), str(r["key"]), int(r["asserted_seq"])
                 )
-
-    if include_state and (not strict_abstain_guard or cross_scope_related):
-        sf_rows = ro.execute(
-            f"""
-            SELECT f.scope, f.key, f.value_json, f.asserted_seq, f.trust_rank, f.status, f.updated_ts,
-                   coalesce(e.parent_seq, f.asserted_seq) AS group_seq,
-                   coalesce(pe.subject, e.subject, '') AS ev_subject,
-                   coalesce(pe.body, e.body, '') AS ev_body
-            FROM facts f
-            LEFT JOIN events e ON e.seq = f.asserted_seq AND e.redacted_at IS NULL
-            LEFT JOIN events pe ON pe.seq = e.parent_seq AND pe.redacted_at IS NULL
-            WHERE f.scope IN ({','.join('?' for _ in sib_scopes)}) AND f.deleted_at_ts IS NULL
-            """,
-            sib_scopes,
-        ).fetchall()
-        uniq_sf_rows = [
-            r
-            for r in sf_rows
-            if (str(r["key"]), str(r["value_json"])) not in shared_fact_kv
-            and (str(r["key"]), json.dumps(json.loads(r["value_json"]), sort_keys=True)) not in local_state_kv
-        ]
-        sib_fsem: dict[tuple[str, str], float] = {}
-        sib_fact_min_cos = min_cos_floor - 0.01
-        local_fact_prefixes = {
-            str(s["key"]).split(".", 1)[0]
-            for s in state_out
-            if "." in str(s["key"])
+            else:
+                newer_seqs = find_newer_related_seqs(
+                    c.ro, str(r["scope"]), str(r["key"]), int(r["asserted_seq"])
+                )
+        else:
+            newer_seqs = []
+        entry: dict[str, Any] = {
+            "scope": str(r["scope"]),
+            "key": str(r["key"]),
+            "value": json.loads(r["value_json"]),
+            "asserted_seq": int(r["asserted_seq"]),
+            "trust": RANK_TO_TRUST[int(r["trust_rank"])],
+            "age": format_age(str(r["updated_ts"]), c.now_dt),
         }
-        if vector_index is not None and uniq_sf_rows:
-            sf_inputs = [
-                (str(r["scope"]), str(r["key"]), str(r["value_json"]), f"{r['ev_subject']} {r['ev_body']}")
-                for r in uniq_sf_rows
-            ]
-            for q in queries:
-                for fk_pair, sv in vector_index.score_facts(q, sf_inputs).items():
-                    if sv > sib_fsem.get(fk_pair, -1.0):
-                        sib_fsem[fk_pair] = sv
+        if str(r["status"]) != "active":
+            entry["status"] = str(r["status"])
+        if bool(r["pinned"]):
+            entry["pinned"] = True
+        if newer_seqs:
+            entry["newer_related_seqs"] = newer_seqs
+        if r["contender_seq"] is not None:
+            entry["contender_seq"] = int(r["contender_seq"])
+        tok = approx_tokens(entry)
+        if c.state_tokens + tok > state_budget and c.state_out:
+            break
+        c.state_tokens += tok
+        c.state_out.append(entry)
 
-        sf_raw: list[tuple[sqlite3.Row, float]] = []
-        sf_max_grp: dict[int, float] = {}
-        for r in uniq_sf_rows:
-            fk_pair = (str(r["scope"]), str(r["key"]))
-            kr = str(r["key"]).replace(".", " ").replace("_", " ").replace("-", " ")
-            ftxt = f"{kr} {r['key']} {r['value_json']} {r['ev_subject']} {r['ev_body']}".lower()
-            lcov = _best_weighted_coverage(ftxt, per_query_tokens, idf_map) if per_query_tokens else 0.0
-            scos = sib_fsem.get(fk_pair, 0.0)
-            sbon = max(0.0, scos - sib_fact_min_cos) * 3.0 if scos >= sib_fact_min_cos else 0.0
-            pfx = str(r["key"]).split(".", 1)[0] if "." in str(r["key"]) else ""
-            pfx_bon = 0.08 if (pfx and pfx in local_fact_prefixes and scos >= sib_fact_min_cos - 0.02) else 0.0
-            rrel = lcov + sbon + pfx_bon
-            gs = int(r["group_seq"])
-            if rrel > sf_max_grp.get(gs, 0.0):
-                sf_max_grp[gs] = rrel
-            sf_raw.append((r, rrel))
 
-        sf_scored: list[tuple[float, sqlite3.Row]] = []
-        min_sf = 0.25 if strict_abstain_guard else 0.14
-        for r, rrel in sf_raw:
-            eff = max(rrel, sf_max_grp.get(int(r["group_seq"]), 0.0) * 0.90)
-            if eff >= min_sf:
-                sf_scored.append((eff, r))
-        sf_scored.sort(key=lambda x: (-x[0], -int(x[1]["asserted_seq"])))
-        linked_parent_seqs: list[int] = []
-        for _, r in sf_scored[:3]:
-            cross_scope_state.append(
-                {
-                    "scope": str(r["scope"]),
-                    "key": str(r["key"]),
-                    "value": json.loads(r["value_json"]),
-                    "asserted_seq": int(r["asserted_seq"]),
-                    "trust": RANK_TO_TRUST[int(r["trust_rank"])],
-                    "age": format_age(str(r["updated_ts"]), now_dt),
-                }
-            )
-            g_seq = int(r["group_seq"])
-            if g_seq not in linked_parent_seqs:
-                linked_parent_seqs.append(g_seq)
+def _collect_l0_state(c: _SearchRun) -> None:
+    """Inline L0 state, relevance-ranked over key/value/asserting event (never by scope-name match)."""
+    if c.include_state:
+        _emit_l0_state(c, _rank_l0_facts(c))
 
-        existing_cross_seqs = {int(x["seq"]) for x in cross_scope_related}
-        missing_parents = [g for g in linked_parent_seqs if g not in existing_cross_seqs]
-        if missing_parents and len(cross_scope_related) < 4:
-            ph_mp = ",".join("?" for _ in missing_parents)
-            mp_rows = ro.execute(
-                f"""
-                SELECT e.seq, e.ts, e.scope, e.kind, e.subject, e.body, e.body_sha256
-                FROM events e
-                LEFT JOIN event_supersessions s ON s.old_seq = e.seq
-                WHERE e.seq IN ({ph_mp}) AND e.redacted_at IS NULL
-                  AND e.trust IN ('agent', 'user')
-                  AND e.kind IN ('doc', 'decision', 'note')
-                  AND s.old_seq IS NULL
-                """,
-                missing_parents,
+
+def _add_ranked(
+    c: _SearchRun, seq_list: list[int], channel_name: str, weight: float = 1.0, start_rank: int = 1
+) -> None:
+    """Reciprocal-rank-fusion add of one channel's ranked seqs (and record the channel as used)."""
+    if seq_list and channel_name not in c.channels_used:
+        c.channels_used.append(channel_name)
+    for rank_idx, seq in enumerate(seq_list, start=start_rank):
+        c.rrf_scores[seq] = c.rrf_scores.get(seq, 0.0) + weight / (RRF_K + rank_idx)
+
+
+def _lexical_channels(c: _SearchRun, toks: dict[str, Any]) -> bool | None:
+    """Run grep / Porter+BM25 / trigram / auto-grep channels for one sub-query; None means grep mode (no vectors)."""
+    if c.mode == "grep":
+        g_hits, g_exact = _channel_grep(c.ro, toks, c.where_sql, c.where_params)
+        _add_ranked(c, g_hits, "grep")
+        c.exact_hit_seqs.update(g_exact)
+        return None
+
+    p_and, p_or, p_bm25, q_had_and_match = _channel_porter_with_bm25(c.ro, toks, c.where_sql, c.where_params)
+    c.porter_and_seqs.update(p_and)
+    for s, bn in p_bm25.items():
+        if bn > c.bm25_scores.get(s, 0.0):
+            c.bm25_scores[s] = bn
+    if p_and:
+        _add_ranked(c, p_and, "porter_fts", weight=1.0, start_rank=1)
+    if p_or:
+        or_w = 1.0 if q_had_and_match else PORTER_OR_RRF_WEIGHT
+        _add_ranked(c, p_or, "porter_fts", weight=or_w, start_rank=len(p_and) + 1)
+
+    p_total = len(p_and) + len(p_or)
+    run_trigram = bool(toks["identifiers"] or toks["phrases"] or p_total < 5)
+    t_hits: list[int] = []
+    if run_trigram and toks["trigram_terms"]:
+        t_hits, had_tri_and = _channel_trigram(
+            c.ro,
+            toks,
+            c.where_sql,
+            c.where_params,
+            min_plain_len=TRIGRAM_MIN_PLAIN_LEN,
+            filter_or_noise=not q_had_and_match,
+        )
+        tri_w = TRIGRAM_RRF_WEIGHT if (had_tri_and or q_had_and_match) else TRIGRAM_OR_RRF_WEIGHT
+        _add_ranked(c, t_hits, "trigram_fts", weight=tri_w)
+
+    run_grep = c.mode == "auto" and (
+        toks["has_glob"]
+        or bool(toks["phrases"])
+        or bool(toks["identifiers"])
+        or (p_total + len(t_hits) < 5)
+    )
+    if run_grep:
+        g_hits, g_exact = _channel_grep(c.ro, toks, c.where_sql, c.where_params)
+        _add_ranked(c, g_hits, "grep", weight=TRIGRAM_RRF_WEIGHT)
+        c.exact_hit_seqs.update(g_exact)
+    return q_had_and_match
+
+
+def _vector_channel_search(c: _SearchRun, q: str) -> tuple[list[Any], dict[str, Any]]:
+    """Dense search for one sub-query (centered, fast, or fallback allowed-seq scan) with distance stats."""
+    if c.has_centered_vi:
+        vec_hits, dstats, qv, _, cb = c.vector_index.search_centered_fast(
+            q,
+            scopes=c.scopes,
+            kinds=c.kinds,
+            since_iso=c.sig.since_iso,
+            until_iso=c.sig.until_iso,
+            include_untrusted=c.include_untrusted,
+            top_k=VEC_TOP_K,
+            cache_ver=c.cache_ver,
+            alpha=CENTER_ALPHA,
+            min_n=CENTER_MIN_N,
+        )
+        c.qvecs_list.append(qv)
+        if cb is not None:
+            c.center_bundle = cb
+    elif c.has_fast_vi:
+        vec_hits, dstats, qv = c.vector_index.search_fast(
+            q,
+            scopes=c.scopes,
+            kinds=c.kinds,
+            since_iso=c.sig.since_iso,
+            until_iso=c.sig.until_iso,
+            include_untrusted=c.include_untrusted,
+            top_k=VEC_TOP_K,
+        )
+        c.qvecs_list.append(qv)
+    elif c.vec_allowed_seqs:
+        vec_hits = c.vector_index.search_with_spans(q, allowed_seqs=c.vec_allowed_seqs, top_k=VEC_TOP_K)
+        if vec_hits:
+            import numpy as np
+
+            cos_vals = [v[1] for v in vec_hits]
+            dstats = {
+                "med": float(np.median(cos_vals)),
+                "std": max(float(np.std(cos_vals)), 0.03),
+                "p90": float(np.percentile(cos_vals, 90)),
+                "n": len(cos_vals),
+            }
+        else:
+            dstats = {"med": 0.0, "std": 0.05, "p90": 0.0, "n": 0}
+    else:
+        vec_hits = []
+        dstats = {"med": 0.0, "std": 0.05, "p90": 0.0, "n": 0}
+    return vec_hits, dstats
+
+
+def _ingest_vector_hits(c: _SearchRun, vec_hits: list[Any], dstats: dict[str, Any], q_had_and_match: bool) -> None:
+    """Track max cosine/z, spans and raw candidates for one sub-query's vector hits and RRF-add the admitted ones."""
+    top_c = float(dstats.get("max_raw", vec_hits[0][1]))
+    c.max_cos = top_c if c.max_cos is None else max(c.max_cos, top_c)
+    top_z = (top_c - dstats["med"]) / dstats["std"]
+    if c.max_z is None or top_z > c.max_z:
+        c.max_z = top_z
+        c.best_dist_stats = dstats
+    min_cos = float(getattr(c.vector_index.embedder, "min_cosine", 0.30))
+    filtered_v: list[int] = []
+    for rank_v, (seq, cos, cs, ce) in enumerate(vec_hits):
+        if seq not in c.raw_vec_seen:
+            c.raw_vec_seen.add(seq)
+            c.raw_vec_cands.append((seq, cs, ce))
+        z_val = (cos - dstats["med"]) / dstats["std"]
+        if cos >= min_cos or z_val >= VEC_ENTRY_MIN_Z or rank_v < VEC_ENTRY_TOP_N:
+            filtered_v.append(seq)
+            if cos > c.best_cos_by_seq.get(seq, -1.0):
+                c.best_cos_by_seq[seq] = cos
+                if ce > cs:
+                    c.best_spans[seq] = (cs, ce)
+            if z_val > c.best_z_by_seq.get(seq, -99.0):
+                c.best_z_by_seq[seq] = z_val
+    v_rrf_w = VEC_RRF_WEIGHT + (VEC_RRF_BOOST_NO_AND if not q_had_and_match else 0.0)
+    _add_ranked(c, filtered_v, "int8_vec", weight=v_rrf_w)
+
+
+def _retrieve_candidates(c: _SearchRun) -> None:
+    """Per-sub-query candidate generation across Porter/trigram/grep and vector channels, fused by RRF."""
+    c.where_sql, c.where_params = _build_filter_sql(
+        c.scopes, c.kinds, c.sig.since_iso, c.sig.until_iso, c.include_untrusted
+    )
+    # Fallback allowed_seqs only if a custom/mock vector_index lacks search_fast()
+    if c.vector_index is not None and c.mode != "grep" and not c.has_fast_vi:
+        vrows = c.ro.execute(
+            f"SELECT e.seq FROM events e WHERE {c.where_sql}",
+            c.where_params,
+        ).fetchall()
+        c.vec_allowed_seqs = {int(r["seq"]) for r in vrows}
+
+    for qi, q in enumerate(c.sig.queries):
+        toks = c.sig.query_toks_list[qi]
+        for t in toks["content_tokens"]:
+            if t not in c.all_content_tokens:
+                c.all_content_tokens.append(t)
+        q_had_and_match = _lexical_channels(c, toks)
+        if q_had_and_match is None:  # grep mode: lexical only
+            continue
+        if c.vector_index is not None:
+            vec_hits, dstats = _vector_channel_search(c, q)
+            if vec_hits:
+                _ingest_vector_hits(c, vec_hits, dstats, q_had_and_match)
+
+    c.min_cos_floor = (
+        float(getattr(c.vector_index.embedder, "min_cosine", 0.30))
+        if c.vector_index is not None
+        else 0.30
+    )
+
+
+def _cross_scope(
+    c: _SearchRun, idf_map: dict[str, float], *, strict_abstain_guard: bool
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Fail-closed cross-scope awareness for PRIVATE multi-repo scoped queries (never for public_repo)."""
+    if not (
+        c.scope is not None
+        and not c.public_repo_locked
+        and c.multi_priv
+        and c.sig.cursor_key is None
+        and c.mode != "grep"
+    ):
+        return [], []
+    return _compute_cross_scope(
+        c.ro,
+        queries=c.sig.queries,
+        query_toks_list=c.sig.query_toks_list,
+        per_query_tokens=c.sig.per_query_tokens,
+        all_content_tokens=c.all_content_tokens,
+        idf_map=idf_map,
+        scopes=c.scopes,
+        state_out=c.state_out,
+        since_iso=c.sig.since_iso,
+        until_iso=c.sig.until_iso,
+        include_state=c.include_state,
+        vector_index=c.vector_index,
+        has_fast_vi=c.has_fast_vi,
+        cache_ver=c.cache_ver,
+        min_cos_floor=c.min_cos_floor,
+        now_dt=c.now_dt,
+        strict_abstain_guard=strict_abstain_guard,
+    )
+
+
+def _abstained_result(
+    c: _SearchRun, idf_for_cross: dict[str, float], shadowed: list[dict[str, int]]
+) -> dict[str, Any]:
+    """Abstained response (no hits) that still carries state, conflicts and strict cross-scope pointers."""
+    cr_rel, cr_st = _cross_scope(c, idf_for_cross, strict_abstain_guard=True)
+    ret: dict[str, Any] = {
+        "abstained": True,
+        "channels_used": c.channels_used,
+        "tainted_session": is_tainted_conn(c.ro, c.principal),
+        "state": c.state_out,
+        "hits": [],
+        "shadowed_superseded": shadowed,
+        "conflicts": c.conflicts_out,
+        "truncated": False,
+        "latency_ms": round((time.perf_counter() - c.t0) * 1000.0, 2),
+    }
+    if cr_rel:
+        ret["cross_scope_related"] = cr_rel
+    if cr_st:
+        ret["cross_scope_state"] = cr_st
+    return ret
+
+
+def _promote_revisions(c: _SearchRun) -> None:
+    """Revision-chain promotion (channel D): move superseded candidates' scores onto their valid latest revision."""
+    c.shadowed_superseded = []
+    cand_seqs = list(c.rrf_scores.keys())
+    ph_c = ",".join("?" for _ in cand_seqs)
+    sup_rows = c.ro.execute(
+        f"SELECT old_seq, latest_seq FROM event_supersessions WHERE old_seq IN ({ph_c})",
+        cand_seqs,
+    ).fetchall()
+    sup_map = {int(r["old_seq"]): int(r["latest_seq"]) for r in sup_rows}
+
+    if sup_map and not c.include_superseded:
+        # Verify latest_seq passes scope/trust/redacted filters before promoting
+        latest_ids = sorted(set(sup_map.values()))
+        ph_l = ",".join("?" for _ in latest_ids)
+        valid_latest = {
+            int(r["seq"])
+            for r in c.ro.execute(
+                f"SELECT e.seq FROM events e WHERE e.seq IN ({ph_l}) AND {c.where_sql}",
+                [*latest_ids, *c.where_params],
             ).fetchall()
-            for mr in mp_rows:
-                if len(cross_scope_related) >= 4:
-                    break
-                if bytes(mr["body_sha256"]) in shared_hashes:
-                    continue
-                cross_scope_related.append(
-                    {
-                        "ref": f"mem://{int(mr['seq'])}",
-                        "seq": int(mr["seq"]),
-                        "scope": str(mr["scope"]),
-                        "kind": str(mr["kind"]),
-                        "ts": _compact_ts(str(mr["ts"])),
-                        "age": format_age(str(mr["ts"]), now_dt),
-                        "subject": str(mr["subject"]) if mr["subject"] else None,
-                        "snippet": _make_snippet(str(mr["body"]), all_content_tokens, max_chars=280),
-                    }
-                )
+        }
+        for old_s, lat_s in sup_map.items():
+            if lat_s in valid_latest:
+                old_score = c.rrf_scores.pop(old_s, 0.0)
+                c.rrf_scores[lat_s] = max(c.rrf_scores.get(lat_s, 0.0), old_score)
+                if old_s in c.bm25_scores:
+                    c.bm25_scores[lat_s] = max(c.bm25_scores.get(lat_s, 0.0), c.bm25_scores.pop(old_s))
+                if old_s in c.porter_and_seqs:
+                    c.porter_and_seqs.add(lat_s)
+                if old_s in c.best_cos_by_seq:
+                    c.best_cos_by_seq[lat_s] = max(c.best_cos_by_seq.get(lat_s, -1.0), c.best_cos_by_seq[old_s])
+                if old_s in c.best_z_by_seq:
+                    c.best_z_by_seq[lat_s] = max(c.best_z_by_seq.get(lat_s, -99.0), c.best_z_by_seq[old_s])
+                c.shadowed_superseded.append({"old_seq": old_s, "latest_seq": lat_s})
+                if old_s in c.exact_hit_seqs:
+                    c.exact_hit_seqs.add(lat_s)
+                if "revision_promotion" not in c.channels_used:
+                    c.channels_used.append("revision_promotion")
 
-    return cross_scope_related, cross_scope_state
+
+def _fetch_candidate_rows(c: _SearchRun) -> bool:
+    """Fetch candidate metadata, re-enforcing the filter SQL fail-closed; False when nothing survives."""
+    final_cands = list(c.rrf_scores.keys())
+    ph_f = ",".join("?" for _ in final_cands)
+    c.ev_rows = c.ro.execute(
+        f"""
+        SELECT e.seq, e.ts, e.scope, e.client_id, e.session_id, e.trust, e.kind,
+               e.subject, e.tags, e.source_uri, e.source_mtime_ms, e.supersedes_seq,
+               e.body, e.body_sha256
+        FROM events e
+        WHERE e.seq IN ({ph_f}) AND {c.where_sql}
+        """,
+        [*final_cands, *c.where_params],
+    ).fetchall()
+    return bool(c.ev_rows)
+
+
+def _load_supersession_hints(c: _SearchRun) -> None:
+    """Root supersession text for amended candidates so coverage scoring also sees the original topic."""
+    promoted_latest = [int(r["seq"]) for r in c.ev_rows if r["supersedes_seq"] is not None]
+    c.sup_text_hint = {}
+    if promoted_latest:
+        ph_st = ",".join("?" for _ in promoted_latest)
+        st_rows = c.ro.execute(
+            f"""
+            SELECT s.latest_seq, e.subject, e.body
+            FROM event_supersessions s
+            JOIN events e ON e.seq = s.old_seq
+            WHERE s.latest_seq IN ({ph_st}) AND e.redacted_at IS NULL AND e.trust IN ('agent', 'user')
+            ORDER BY s.latest_seq ASC, e.seq ASC
+            """,
+            promoted_latest,
+        ).fetchall()
+        for sr in st_rows:
+            ls = int(sr["latest_seq"])
+            if ls not in c.sup_text_hint:
+                c.sup_text_hint[ls] = f"{sr['subject'] or ''} {str(sr['body'])[:300]}"
+
+
+def _build_focus_texts_and_idf(c: _SearchRun) -> None:
+    """Per-candidate focus texts, subject-stem pool counts, role-tag detection and pool IDF weights."""
+    c.cand_focus_texts = {}
+    c.stem_pool_counts = Counter()
+    c.pool_has_role_tags = False
+    for r in c.ev_rows:
+        seq = int(r["seq"])
+        body_str = str(r["body"])
+        if not c.pool_has_role_tags and ("[user]" in body_str or "[assistant]" in body_str):
+            c.pool_has_role_tags = True
+        fspan = c.best_spans.get(seq)
+        focus_body = body_str[fspan[0] : fspan[1]] if (fspan and fspan[1] > fspan[0]) else body_str[:1200]
+        c.cand_focus_texts[seq] = f"{r['subject'] or ''} {r['tags'] or ''} {focus_body} {c.sup_text_hint.get(seq, '')}".lower()
+        st = _subject_stem(r["subject"])
+        if st:
+            c.stem_pool_counts[st] += 1
+
+    n_pool = len(c.ev_rows)
+    c.idf_map = {}
+    if c.all_content_tokens and n_pool > 0:
+        all_texts = list(c.cand_focus_texts.values())
+        for tok in c.all_content_tokens:
+            stem_tok = tok[: max(4, len(tok) - 2)] if len(tok) >= 5 else tok
+            df = sum(1 for txt in all_texts if (tok in txt or (len(tok) >= 5 and stem_tok in txt)))
+            c.idf_map[tok] = math.log(1.0 + (n_pool + 1.0) / (df + 1.0))
+
+
+def _compute_vector_neighborhood(c: _SearchRun) -> None:
+    """Load candidate unit vectors, backfill raw cosines for FTS-only candidates, and count clone-cluster sizes."""
+    c.cand_vecs = {}
+    c.vec_cluster_size = {}
+    c.vec_cluster_size_strict = {}
+    if c.vector_index is not None and c.ev_rows:
+        pre_order = sorted(
+            c.ev_rows,
+            key=lambda r: -(
+                c.best_cos_by_seq.get(int(r["seq"]), 0.0)
+                + c.bm25_scores.get(int(r["seq"]), 0.0)
+                + c.rrf_scores.get(int(r["seq"]), 0.0)
+            ),
+        )[:140]
+        pre_seqs = [int(r["seq"]) for r in pre_order]
+        c.cand_vecs = c.vector_index.get_unit_vectors(pre_seqs, best_spans=c.best_spans)
+        if c.qvecs_list:
+            missing_cos_seqs = [int(r["seq"]) for r in c.ev_rows if int(r["seq"]) not in c.best_cos_by_seq]
+            if missing_cos_seqs:
+                extra_vecs = c.vector_index.get_unit_vectors([s for s in missing_cos_seqs if s not in c.cand_vecs])
+                if extra_vecs:
+                    c.cand_vecs.update(extra_vecs)
+                for ms in missing_cos_seqs:
+                    vm = c.cand_vecs.get(ms)
+                    if vm is not None:
+                        mc = max(float(qv @ vm) for qv in c.qvecs_list)
+                        c.best_cos_by_seq[ms] = mc
+                        if c.best_dist_stats["n"] >= 15:
+                            c.best_z_by_seq[ms] = (mc - c.best_dist_stats["med"]) / c.best_dist_stats["std"]
+        vec_seqs = [s for s in pre_seqs if s in c.cand_vecs]
+        if len(vec_seqs) >= 2:
+            import numpy as np
+
+            vmat = np.vstack([c.cand_vecs[s] for s in vec_seqs])
+            sim_mat = vmat @ vmat.T
+            counts = (sim_mat >= MMR_CLONE_COSINE).sum(axis=1)
+            for s, cnt in zip(vec_seqs, counts):
+                c.vec_cluster_size[s] = int(cnt)
+            counts_hi = (sim_mat >= UNSTRUCTURED_DENSE_COSINE).sum(axis=1)
+            for s, cnt in zip(vec_seqs, counts_hi):
+                c.vec_cluster_size_strict[s] = int(cnt)
+
+
+def _load_shared_body_hashes(c: _SearchRun) -> None:
+    """Body hashes standardized across private scopes (never across scopes when public_repo_locked)."""
+    c.shared_body_hashes = set()
+    if not c.public_repo_locked and c.multi_priv:
+        if c.has_fast_vi and c.cache_ver is not None:
+            assert c.vector_index is not None
+            c.shared_body_hashes = c.vector_index.get_shared_body_hashes_cached(c.ro, c.cache_ver)
+        else:
+            c.shared_body_hashes = {
+                bytes(r["body_sha256"])
+                for r in c.ro.execute(
+                    """
+                    SELECT e.body_sha256
+                    FROM events e
+                    JOIN scopes s ON s.scope = e.scope
+                    WHERE s.visibility = 'private' AND e.redacted_at IS NULL
+                      AND e.kind IN ('doc', 'decision', 'note') AND e.trust IN ('agent', 'user')
+                    GROUP BY e.body_sha256 HAVING COUNT(DISTINCT e.scope) >= 2
+                    """
+                ).fetchall()
+            }
+
+
+def _init_temporal_cache(c: _SearchRun) -> None:
+    """Lazy per-candidate temporal parse cache, memoized on the VectorIndex by DB version key."""
+    c.tcache = None
+    if c.sig.has_time_target:
+        if c.vector_index is not None and c.cache_ver is not None:
+            prev_tc = getattr(c.vector_index, "_temporal_row_cache", None)
+            if prev_tc is not None and prev_tc[0] == c.cache_ver:
+                c.tcache = prev_tc[1]
+            else:
+                c.tcache = {}
+                setattr(c.vector_index, "_temporal_row_cache", (c.cache_ver, c.tcache))
+        else:
+            c.tcache = {}
+        if "temporal_norm" not in c.channels_used:
+            c.channels_used.append("temporal_norm")
+
+
+def _temporal_bonus(c: _SearchRun, seq: int, ts_str_r: str, bstr: str, cos_val: float | None) -> float:
+    """Month/season/year, exact-day and when-event time-cue bonus for one candidate."""
+    temp_bonus = 0.0
+    if c.sig.has_time_target:
+        t_entry = parse_temporal_for_row(seq, ts_str_r, bstr, c.tcache)
+        tsc = score_temporal_entry(t_entry, c.sig.q_months, c.sig.q_seasons, c.sig.q_years)
+        if tsc > 0.0:
+            temp_bonus = TEMPORAL_SIDE_BOOST * tsc * (0.45 + 0.55 * max(0.0, cos_val or 0.5))
+        if c.sig.q_exact_dates:
+            d_sc = score_exact_day_match(
+                ts_str_r,
+                c.sig.q_exact_dates,
+                near_week_ratio=EXACT_DAY_NEAR_WEEK_RATIO,
+                same_month_ratio=EXACT_DAY_SAME_MONTH_RATIO,
+            )
+            if d_sc > 0.0:
+                temp_bonus += EXACT_DAY_TEMPORAL_BOOST * d_sc * (0.40 + 0.60 * max(0.0, cos_val or 0.5))
+    elif c.sig.is_when_event_q and _BODY_TIME_CUE_RE.search(bstr):
+        temp_bonus = WHEN_TIME_CUE_BOOST * (0.40 + 0.60 * max(0.0, cos_val or 0.5))
+    return temp_bonus
+
+
+def _specificity_multiplier(c: _SearchRun, r: sqlite3.Row, seq: int) -> float:
+    """Cluster-density / shared-boilerplate specificity multiplier; records cluster size and dense membership."""
+    st = _subject_stem(r["subject"])
+    is_unstructured = (r["subject"] is None) and str(r["kind"]) in ("note", "episode")
+    if is_unstructured:
+        csize = c.vec_cluster_size_strict.get(seq, c.vec_cluster_size.get(seq, 1))
+        thresh = UNSTRUCTURED_DENSE_MIN_SIZE
+    else:
+        csize = max(c.vec_cluster_size.get(seq, 1), c.stem_pool_counts.get(st, 1) if st else 1)
+        thresh = CLUSTER_DENSITY_THRESHOLD
+    c.cand_cluster_size[seq] = csize
+    if csize >= thresh:
+        c.dense_seqs.add(seq)
+        spec_mult = 1.0 / (1.0 + 0.90 * math.log2(csize / 2.2))
+    else:
+        spec_mult = 1.0
+    if bytes(r["body_sha256"]) in c.shared_body_hashes:
+        spec_mult *= 0.55
+    c.cand_spec_mult[seq] = spec_mult
+    return spec_mult
+
+
+def _score_candidates(c: _SearchRun) -> None:
+    """Magnitude-aware hybrid score per candidate: RRF + cosine margin + IDF coverage + BM25 + temporal + role + negation."""
+    c.eff_cos_floor = (
+        min(c.min_cos_floor, c.best_dist_stats["med"] + 0.02)
+        if c.best_dist_stats["n"] >= 15
+        else c.min_cos_floor
+    )
+    c.scored_items = []
+    c.dense_seqs = set()
+    c.cand_cluster_size = {}
+    c.cand_spec_mult = {}
+    c.cand_is_neg = {}
+    for r in c.ev_rows:
+        seq = int(r["seq"])
+        bstr = str(r["body"])
+        ts_str_r = str(r["ts"])
+        try:
+            dt = datetime.fromisoformat(ts_str_r.replace("Z", "+00:00"))
+            age_days = max(0.0, (c.now_dt - dt).total_seconds() / 86400.0)
+        except ValueError:
+            age_days = 365.0
+        recency_bonus = RECENCY_WEIGHT / (1.0 + age_days / 30.0)
+
+        # Magnitude-aware hybrid score: RRF + raw cosine margin + IDF coverage + BM25 + temporal + role + negation
+        cos_val = c.best_cos_by_seq.get(seq)
+        cos_bonus = (
+            COSINE_SCORE_WEIGHT * max(0.0, cos_val - c.eff_cos_floor)
+            if cos_val is not None
+            else 0.0
+        )
+        wcov = (
+            _best_weighted_coverage(c.cand_focus_texts[seq], c.sig.per_query_tokens, c.idf_map)
+            if c.sig.per_query_tokens
+            else 0.0
+        )
+        cov_bonus = COVERAGE_SCORE_WEIGHT * wcov
+
+        raw_bm = c.bm25_scores.get(seq, 0.0)
+        if raw_bm > 0.0 and seq not in c.porter_and_seqs:
+            raw_bm *= 0.35 + 0.65 * wcov
+        bm_bonus = BM25_RRF_BONUS * raw_bm
+
+        temp_bonus = _temporal_bonus(c, seq, ts_str_r, bstr, cos_val)
+
+        user_role_bonus = (
+            USER_TURN_RANK_BOOST
+            if (c.sig.q_first_person_user and c.pool_has_role_tags and "[user]" in bstr)
+            else 0.0
+        )
+
+        is_doc_neg = bool(_NEG_POLARITY_RE.search(bstr))
+        c.cand_is_neg[seq] = is_doc_neg
+        neg_bonus = NEG_ALIGN_BOOST if (c.sig.q_has_neg_cue and is_doc_neg) else 0.0
+
+        kind_mult = KIND_AUTHORITY.get(str(r["kind"]), 1.0)
+        spec_mult = _specificity_multiplier(c, r, seq)
+
+        base_score = (
+            c.rrf_scores.get(seq, 0.0)
+            + cos_bonus
+            + cov_bonus
+            + bm_bonus
+            + temp_bonus
+            + user_role_bonus
+            + neg_bonus
+        ) * kind_mult * spec_mult
+        total_score = round(base_score + recency_bonus, 8)
+        c.scored_items.append((total_score, seq, r))
+
+    c.scored_items.sort(key=lambda x: (-x[0], -x[1]))
+
+
+def _disambiguate_twins_and_updates(c: _SearchRun) -> None:
+    """Opposite-polarity twin disambiguation on negation queries, then implicit-update promotion."""
+    if c.sig.q_has_neg_cue and c.mode != "grep" and len(c.scored_items) >= 2 and c.cand_vecs:
+        twin_w = min(12, len(c.scored_items))
+        twin_delta: dict[int, float] = {}
+        for i in range(twin_w):
+            _, sq_i, r_i = c.scored_items[i]
+            vi = c.cand_vecs.get(sq_i)
+            if vi is None:
+                continue
+            for j in range(i + 1, twin_w):
+                _, sq_j, r_j = c.scored_items[j]
+                if str(r_i["scope"]) != str(r_j["scope"]):
+                    continue
+                vj = c.cand_vecs.get(sq_j)
+                if vj is None or float(vi @ vj) < NEG_TWIN_COSINE:
+                    continue
+                if c.cand_is_neg.get(sq_i, False) != c.cand_is_neg.get(sq_j, False):
+                    neg_sq, pos_sq = (sq_i, sq_j) if c.cand_is_neg[sq_i] else (sq_j, sq_i)
+                    twin_delta[neg_sq] = max(twin_delta.get(neg_sq, 0.0), NEG_ALIGN_BOOST * 0.5)
+                    twin_delta[pos_sq] = min(twin_delta.get(pos_sq, 0.0), -NEG_TWIN_PENALTY)
+        if twin_delta:
+            c.scored_items = [(round(sc + twin_delta.get(sq, 0.0), 8), sq, rr) for sc, sq, rr in c.scored_items]
+            c.scored_items.sort(key=lambda x: (-x[0], -x[1]))
+
+    # Implicit-update resolution: promote cue-bearing newer updates ahead of older near-duplicate records
+    if c.mode != "grep" and len(c.scored_items) >= 2:
+        c.scored_items = _resolve_implicit_updates(
+            c.scored_items, c.cand_vecs, c.sig.queries, center_bundle=c.center_bundle
+        )
+
+
+def _entity_guard_blocks(c: _SearchRun) -> bool:
+    """Missing-entity guard over the caller's allowed scopes (see _queries_missing_entities)."""
+    return _queries_missing_entities(c.ro, c.sig.queries, c.where_sql, c.where_params)
+
+
+def _version_guard_blocks(c: _SearchRun) -> bool:
+    """Compound-version guard over the current top-3 hits and the caller's allowed scopes."""
+    top_rows_3 = [rr for _, _, rr in c.scored_items[:3]]
+    return _queries_missing_versions(c.ro, c.sig.queries, top_rows_3, c.where_sql, c.where_params, c.kinds)
+
+
+def _cross_encoder_rescue(c: _SearchRun) -> bool:
+    """Cross-encoder rescue when only the semantic pass failed; same entity/version guards as Stage-1 abstention."""
+    if _entity_guard_blocks(c) or _version_guard_blocks(c):
+        return False
+    rescue_slice = c.scored_items[:RERANK_RESCUE_SLICE_K]
+    r_passages = [
+        _format_rerank_passage(
+            rr,
+            seq=sq,
+            best_spans=c.best_spans,
+            sup_text_hint=c.sup_text_hint,
+            content_tokens=c.all_content_tokens,
+            idf_map=c.idf_map,
+            raw_query=c.sig.raw_q_joined,
+        )
+        for _, sq, rr in rescue_slice
+    ]
+    try:
+        r_logits = c.reranker.score_pairs(c.sig.raw_q_joined, r_passages)
+    except Exception:
+        r_logits = []
+    if (
+        len(r_logits) == len(rescue_slice)
+        and all(math.isfinite(float(x)) for x in r_logits)
+    ):
+        r_sorted = sorted((float(x) for x in r_logits), reverse=True)
+        top_r = r_sorted[0]
+        sec_r = r_sorted[1] if len(r_sorted) >= 2 else (top_r - 1.0)
+        return top_r >= RERANK_RESCUE_LOGIT or (
+            top_r >= RERANK_RESCUE_MARGIN_LOGIT and (top_r - sec_r) >= RERANK_RESCUE_MARGIN_GAP
+        )
+    return False
+
+
+def _decide_abstention(c: _SearchRun) -> bool:
+    """Calibrated z-score abstention plus missing-entity / compound-version guards and the CE rescue."""
+    if not c.scored_items:
+        return True
+    top_seq = c.scored_items[0][1]
+    top_cos = c.best_cos_by_seq.get(top_seq, c.max_cos or 0.0)
+    best_cov = 0.0
+    for _, _, rr in c.scored_items[:3]:
+        cand_text = f"{rr['subject'] or ''} {rr['tags'] or ''} {rr['body']}"
+        best_cov = max(best_cov, _best_token_coverage(cand_text, c.sig.per_query_tokens))
+    has_exact = bool(c.exact_hit_seqs & {s for _, s, _ in c.scored_items[:5]})
+    abs_cos_emb = (
+        float(getattr(c.vector_index.embedder, "abstention_cosine", ABSTENTION_COSINE_THRESHOLD))
+        if c.vector_index is not None
+        else ABSTENTION_COSINE_THRESHOLD
+    )
+    abs_min_cos_eff = (
+        float(getattr(c.vector_index.embedder, "abstain_min_cos", ABSTAIN_MIN_COS))
+        if c.vector_index is not None
+        else ABSTAIN_MIN_COS
+    )
+    if c.best_dist_stats["n"] < 15:
+        sem_pass = (c.max_cos is not None) and (c.max_cos >= abs_cos_emb)
+    else:
+        best_top_cos = max(
+            (c.best_cos_by_seq.get(s, 0.0) for _, s, _ in c.scored_items[:ABSTAIN_TOP_N]),
+            default=c.max_cos or 0.0,
+        )
+        best_top_z = max(
+            (c.best_z_by_seq.get(s, -99.0) for _, s, _ in c.scored_items[:ABSTAIN_TOP_N]),
+            default=c.max_z or 0.0,
+        )
+        sem_pass = (
+            (best_top_cos >= abs_min_cos_eff and best_top_z >= ABSTAIN_MIN_Z)
+            or (best_top_cos >= abs_cos_emb + ABSTAIN_ABS_COS_MARGIN)
+        )
+    abstained = (not has_exact) and (best_cov < ABSTENTION_TOKEN_COVERAGE) and (not sem_pass)
+    abstained_by_sem_only = abstained
+    guard_abstained = False
+
+    if not abstained and c.mode != "grep" and not has_exact and top_cos < ENTITY_GUARD_COS_OVERRIDE:
+        if _entity_guard_blocks(c):
+            abstained = True
+            guard_abstained = True
+
+    if not abstained and c.mode != "grep" and not has_exact:
+        if _version_guard_blocks(c):
+            abstained = True
+            guard_abstained = True
+
+    # Safe cross-encoder rescue when ONLY sem_pass failed (strictly enforces the exact same
+    # all-subqueries entity & compound-version guards as Stage-1 abstention!).
+    c.rescued_by_ce = False
+    if (
+        abstained
+        and abstained_by_sem_only
+        and not guard_abstained
+        and c.reranker is not None
+        and c.mode != "grep"
+        and c.scored_items
+    ):
+        if _cross_encoder_rescue(c):
+            abstained = False
+            c.rescued_by_ce = True
+            if "cross_encoder" not in c.channels_used:
+                c.channels_used.append("cross_encoder")
+    return abstained
+
+
+def _collect_window_probes(c: _SearchRun, head: list[tuple[float, int, sqlite3.Row]], in_head_seqs: set[int], tail_map: dict[int, tuple[float, sqlite3.Row]], floor_sc: float, sup_filter_sql: str, nov_entries: list[tuple[float, int, sqlite3.Row, str]], seen_nov: set[int]) -> None:
+    """Same-session neighbor window of a role-tagged rank-1 chat turn, queued as separate-batch CE probes."""
+    if head:
+        top_r0 = head[0][2]
+        b0_low = str(top_r0["body"]).lower()
+        if "[user]" in b0_low or "[assistant]" in b0_low:
+            t0_sq = head[0][1]
+            t0_ts = str(top_r0["ts"] or "")[:16]
+            t0_sc = str(top_r0["scope"])
+            t0_kd = str(top_r0["kind"])
+            t0_sid = str(top_r0["session_id"])
+            t0_tr = TRUST_RANK.get(str(top_r0["trust"]), 0)
+            w_targets = [
+                t0_sq + d
+                for d in RERANK_ROLE_WIN_OFFSETS
+                if (t0_sq + d) > 0 and (t0_sq + d) not in in_head_seqs
+            ]
+            if w_targets:
+                ph_w = ",".join("?" for _ in w_targets)
+                for wr in c.ro.execute(
+                    f"SELECT e.* FROM events e WHERE e.seq IN ({ph_w}) AND {c.where_sql} {sup_filter_sql} ORDER BY e.seq ASC",
+                    [*w_targets, *c.where_params],
+                ).fetchall():
+                    wsq = int(wr["seq"])
+                    if (
+                        str(wr["scope"]) == t0_sc
+                        and str(wr["kind"]) == t0_kd
+                        and str(wr["ts"] or "")[:16] == t0_ts
+                        and (t0_kd != "turn" or str(wr["session_id"]) == t0_sid)
+                        and TRUST_RANK.get(str(wr["trust"]), 0) >= t0_tr
+                    ):
+                        wsc = tail_map[wsq][0] if wsq in tail_map else floor_sc
+                        nov_entries.append((wsc, wsq, wr, "win"))
+                        seen_nov.add(wsq)
+
+
+def _collect_deep_probes(c: _SearchRun, head: list[tuple[float, int, sqlite3.Row]], tail: list[tuple[float, int, sqlite3.Row]], in_head_seqs: set[int], floor_sc: float, sup_filter_sql: str, nov_entries: list[tuple[float, int, sqlite3.Row, str]], seen_nov: set[int], top1_orig_ce: float, deep_trig: float, deep_k: int) -> None:
+    """Self-confidence-triggered deep-CE peek: queue tail and raw-vector candidates when the CE top-1 is unsure."""
+    deep_spans_extra: dict[int, tuple[int, int]] = {}
+    if head and top1_orig_ce < deep_trig and not c.exact_hit_seqs:
+        deep_added = 0
+        for tsc, tsq, trr in tail:
+            if tsq in in_head_seqs or tsq in seen_nov:
+                continue
+            nov_entries.append((tsc, tsq, trr, "deep"))
+            seen_nov.add(tsq)
+            deep_added += 1
+            if deep_added >= deep_k:
+                break
+        # Reuse Stage-1's already-computed raw vector candidates (zero duplicate BLAS search,
+        # preserves winning chunk spans, filters superseded/redacted BEFORE slicing quota!)
+        if deep_added < deep_k and c.raw_vec_cands:
+            pool_deep: list[int] = []
+            for vsq, vcs, vce in c.raw_vec_cands:
+                if vsq in in_head_seqs or vsq in seen_nov:
+                    continue
+                pool_deep.append(vsq)
+                if vce > vcs and vsq not in c.best_spans:
+                    deep_spans_extra[vsq] = (vcs, vce)
+            if pool_deep:
+                ph_d = ",".join("?" for _ in pool_deep)
+                d_rows = {
+                    int(r["seq"]): r
+                    for r in c.ro.execute(
+                        f"SELECT e.* FROM events e WHERE e.seq IN ({ph_d}) AND {c.where_sql} {sup_filter_sql} ORDER BY e.seq ASC",
+                        [*pool_deep, *c.where_params],
+                    ).fetchall()
+                }
+                for dsq in pool_deep:
+                    if dsq in d_rows:
+                        if dsq in deep_spans_extra and dsq not in c.best_spans:
+                            c.best_spans[dsq] = deep_spans_extra[dsq]
+                        nov_entries.append((floor_sc, dsq, d_rows[dsq], "deep"))
+                        seen_nov.add(dsq)
+                        deep_added += 1
+                        if deep_added >= deep_k:
+                            break
+
+
+def _backfill_novel_sup_hints(c: _SearchRun, nov_entries: list[tuple[float, int, sqlite3.Row, str]]) -> None:
+    """Backfill supersession topic hints for freshly fetched revision rows before CE formatting."""
+    need_sup_hint = [
+        (nsq, int(nr["supersedes_seq"]))
+        for _, nsq, nr, _ in nov_entries
+        if nr["supersedes_seq"] is not None and nsq not in c.sup_text_hint
+    ]
+    if need_sup_hint:
+        old_ids = list({o for _, o in need_sup_hint})
+        ph_sh = ",".join("?" for _ in old_ids)
+        old_bodies = {
+            int(r["seq"]): str(r["body"])
+            for r in c.ro.execute(
+                f"SELECT seq, body FROM events WHERE seq IN ({ph_sh}) AND redacted_at IS NULL",
+                old_ids,
+            ).fetchall()
+        }
+        for nsq, oseq in need_sup_hint:
+            ob = old_bodies.get(oseq)
+            if ob:
+                c.sup_text_hint[nsq] = ob[:200]
+
+
+def _promote_novel_probes(c: _SearchRun, head: list[tuple[float, int, sqlite3.Row]], rk: int, nov_entries: list[tuple[float, int, sqlite3.Row, str]], top1_orig_ce: float, deep_gap: float) -> tuple[list[tuple[tuple[float, int, sqlite3.Row], float]], set[int]]:
+    """CE-score novel probes in their own batch and promote those clearing the gap, inheriting an anchor score."""
+    prom_items: list[tuple[tuple[float, int, sqlite3.Row], float]] = []
+    nov_passages = [
+        _format_rerank_passage(
+            nr,
+            seq=nsq,
+            best_spans=c.best_spans,
+            sup_text_hint=c.sup_text_hint,
+            content_tokens=c.all_content_tokens,
+            idf_map=c.idf_map,
+            raw_query=c.sig.raw_q_joined,
+        )
+        for _, nsq, nr, _ in nov_entries
+    ]
+    try:
+        nov_logits = c.reranker.score_pairs(c.sig.raw_q_joined, nov_passages)
+    except Exception:
+        nov_logits = []
+    if not (len(nov_logits) == len(nov_entries) and all(
+        math.isfinite(float(x)) for x in nov_logits
+    )):
+        return prom_items, set()
+    win_anchor_idx = min(RERANK_ROLE_WIN_ANCHOR_RANK, max(0, rk - 1))
+    deep_anchor_idx = min(RERANK_DEEP_ANCHOR_RANK, max(0, rk - 1))
+    win_anchor = head[win_anchor_idx][0]
+    deep_anchor = head[deep_anchor_idx][0]
+    deep_anchor_row = head[deep_anchor_idx][2]
+    deep_anchor_tr = TRUST_RANK.get(str(deep_anchor_row["trust"]), 0)
+    deep_anchor_curated = str(deep_anchor_row["kind"]) in ("doc", "decision")
+
+    qual_deep = sorted(
+        (
+            (float(lg_n), ent)
+            for ent, lg_n in zip(nov_entries, nov_logits)
+            if ent[3] == "deep" and float(lg_n) >= (top1_orig_ce + deep_gap)
+        ),
+        key=lambda x: (x[0], -x[1][1]),
+        reverse=True,
+    )[:2]
+    qual_win = sorted(
+        (
+            (float(lg_n), ent)
+            for ent, lg_n in zip(nov_entries, nov_logits)
+            if ent[3] == "win" and float(lg_n) >= (top1_orig_ce + RERANK_ROLE_WIN_PROMOTE_GAP)
+        ),
+        key=lambda x: (x[0], -x[1][1]),
+        reverse=True,
+    )[:1]
+    prom_seqs: set[int] = set()
+    for lg_v, (sc_v, sq_v, rr_v, _) in qual_deep:
+        if sq_v not in prom_seqs:
+            # Enforce non-downward trust & kind-authority monotonicity on deep_anchor inheritance
+            cand_tr = TRUST_RANK.get(str(rr_v["trust"]), 0)
+            can_inherit = (cand_tr >= deep_anchor_tr) and (
+                not deep_anchor_curated or str(rr_v["kind"]) not in ("turn", "tool")
+            )
+            eff_sc = max(sc_v, deep_anchor) if can_inherit else sc_v
+            prom_items.append(((eff_sc, sq_v, rr_v), lg_v))
+            prom_seqs.add(sq_v)
+    for lg_v, (sc_v, sq_v, rr_v, _) in qual_win:
+        if sq_v not in prom_seqs:
+            prom_items.append(((max(sc_v, win_anchor), sq_v, rr_v), lg_v))
+            prom_seqs.add(sq_v)
+    return prom_items, prom_seqs
+
+
+def _backfill_promoted_metadata(c: _SearchRun, prom_items: list[tuple[tuple[float, int, sqlite3.Row], float]]) -> None:
+    """Backfill focus text, polarity, specificity and vectors for promoted rows used by later stages."""
+    vec_backfill_seqs: list[int] = []
+    for (_, sq_v, rr_v), _ in prom_items:
+        bstr_p = str(rr_v["body"])
+        if sq_v not in c.cand_focus_texts:
+            sub_p = str(rr_v["subject"] or "")
+            sp_p = c.best_spans.get(sq_v)
+            if sp_p is not None and sp_p[1] > sp_p[0] and len(bstr_p) > 400:
+                ft_p = bstr_p[max(0, sp_p[0] - 80) : min(len(bstr_p), sp_p[1] + 80)]
+            else:
+                ft_p = bstr_p
+            c.cand_focus_texts[sq_v] = (
+                f"{sub_p} {ft_p} {c.sup_text_hint.get(sq_v, '')}".lower()
+            )
+        if sq_v not in c.cand_is_neg:
+            c.cand_is_neg[sq_v] = bool(_NEG_POLARITY_RE.search(bstr_p))
+        if sq_v not in c.cand_spec_mult:
+            c.cand_spec_mult[sq_v] = (
+                0.55 if (bytes(rr_v["body_sha256"]) in c.shared_body_hashes) else 1.0
+            )
+        if c.vector_index is not None and sq_v not in c.cand_vecs:
+            vec_backfill_seqs.append(sq_v)
+    if vec_backfill_seqs and c.vector_index is not None:
+        extra_pvecs = c.vector_index.get_unit_vectors(
+            vec_backfill_seqs, best_spans=c.best_spans
+        )
+        if extra_pvecs:
+            c.cand_vecs.update(extra_pvecs)
+
+
+def _combine_ce_scores(c: _SearchRun, head: list[tuple[float, int, sqlite3.Row]], logits_f: list[float], prom_items: list[tuple[tuple[float, int, sqlite3.Row], float]], mean_lg: float, std_lg: float) -> list[tuple[float, int, sqlite3.Row]]:
+    """Add the sigmoid of each CE z-logit (specificity- and long-doc-visibility-scaled) to Stage-1 scores."""
+    reranked_head: list[tuple[float, int, sqlite3.Row]] = []
+    for (sc, sq, rr), lg in list(zip(head, logits_f)) + prom_items:
+        z_lg = (lg - mean_lg) / std_lg
+        c.ce_z_by_seq[sq] = z_lg
+        sm = c.cand_spec_mult.get(sq, 1.0)
+        body_len_rr = len(str(rr["body"]))
+        vis = (
+            math.sqrt(min(1.0, float(RERANK_LONG_DOC_CHARS) / body_len_rr))
+            if body_len_rr > RERANK_LONG_DOC_CHARS
+            else 1.0
+        )
+        ce_bonus = RERANK_WEIGHT * _sigmoid(z_lg / RERANK_TEMP) * sm * vis
+        reranked_head.append((round(sc + ce_bonus, 8), sq, rr))
+
+    reranked_head.sort(key=lambda x: (-x[0], -x[1]))
+    return reranked_head
+
+
+def _rerank_negation_twins(c: _SearchRun, reranked_head: list[tuple[float, int, sqlite3.Row]]) -> list[tuple[float, int, sqlite3.Row]]:
+    """Trust- and authority-safe negation-twin score swap inside the reranked head."""
+    twin_w = min(12, len(reranked_head))
+    sc_by_sq = {sq: sc for sc, sq, _ in reranked_head[:twin_w]}
+    changed_twin = False
+    for i in range(twin_w):
+        _, sq_i, r_i = reranked_head[i]
+        vi = c.cand_vecs.get(sq_i)
+        if vi is None:
+            continue
+        for j in range(i + 1, twin_w):
+            _, sq_j, r_j = reranked_head[j]
+            if str(r_i["scope"]) != str(r_j["scope"]):
+                continue
+            vj = c.cand_vecs.get(sq_j)
+            if vj is None or float(vi @ vj) < RERANK_NEG_TWIN_COSINE:
+                continue
+            if c.cand_is_neg.get(sq_i, False) != c.cand_is_neg.get(sq_j, False):
+                neg_sq, r_neg, pos_sq, r_pos = (
+                    (sq_i, r_i, sq_j, r_j) if c.cand_is_neg[sq_i] else (sq_j, r_j, sq_i, r_i)
+                )
+                # Respect trust lattice & prevent low-authority turns/tools overriding curated docs/decisions
+                if TRUST_RANK.get(str(r_neg["trust"]), 0) < TRUST_RANK.get(str(r_pos["trust"]), 0):
+                    continue
+                if str(r_neg["kind"]) in ("turn", "tool") and str(r_pos["kind"]) in ("doc", "decision"):
+                    continue
+                neg_sc = sc_by_sq[neg_sq]
+                pos_sc = sc_by_sq[pos_sq]
+                if pos_sc >= neg_sc:
+                    # Promote negative twin into pos_sq's slot cleanly without vaulting unrelated items above pos_sq
+                    sc_by_sq[neg_sq] = round(pos_sc + 1e-4, 8)
+                    sc_by_sq[pos_sq] = round(max(neg_sc, pos_sc - 0.005), 8)
+                    changed_twin = True
+    if changed_twin:
+        reranked_head = [
+            (sc_by_sq.get(sq, sc), sq, rr) for sc, sq, rr in reranked_head
+        ]
+        reranked_head.sort(key=lambda x: (-x[0], -x[1]))
+    return reranked_head
+
+
+def _rerank_with_cross_encoder(c: _SearchRun) -> None:
+    """Optional Stage-2 local ONNX cross-encoder rerank of the head (post-abstention, fail-safe fallback)."""
+    if c.reranker is None or c.mode == "grep" or len(c.scored_items) < 2:
+        return
+    s0, s1 = c.scored_items[0][0], c.scored_items[1][0]
+    r0_rr = c.scored_items[0][2]
+    is_exact_dom = (
+        not c.rescued_by_ce
+        and c.scored_items[0][1] in c.exact_hit_seqs
+        and (s0 - s1) >= max(ADAPTIVE_DOM_TOP1_ABS, s0 * ADAPTIVE_DOM_TOP1_RATIO)
+        and not (c.sig.is_multi_ev_q or c.sig.is_broad_multiday_q or c.pool_has_role_tags)
+    )
+    # Multi-section chunked technical docs (>1050 chars) matched by full-doc Porter AND + chunk vectors
+    # stay on Stage-1 rather than being re-ranked from a single 360-char window.
+    is_long_chunked_doc_and = (
+        not c.rescued_by_ce
+        and len(str(r0_rr["body"])) > RERANK_LONG_DOC_CHARS
+        and str(r0_rr["kind"]) in ("doc", "decision")
+        and not c.pool_has_role_tags
+        and c.scored_items[0][1] in c.porter_and_seqs
+    )
+    if is_exact_dom or is_long_chunked_doc_and:
+        return
+    is_conv_for_k = c.pool_has_role_tags or (
+        r0_rr["subject"] is None and str(r0_rr["kind"]) in ("note", "episode", "turn")
+    )
+    sample_lens = sorted(len(str(rr["body"])) for _, _, rr in c.scored_items[: min(12, len(c.scored_items))])
+    med_body_len = sample_lens[len(sample_lens) // 2] if sample_lens else 500
+    c.is_short_atomic_pool = (
+        not c.pool_has_role_tags
+        and r0_rr["subject"] is None
+        and str(r0_rr["kind"]) in ("note", "episode", "turn")
+        and med_body_len <= 180
+    )
+    target_k = RERANK_TOP_K if is_conv_for_k else RERANK_CURATED_K
+    rk = min(target_k, len(c.scored_items))
+    head = list(c.scored_items[:rk])
+    tail = list(c.scored_items[rk:])
+    passages = [
+        _format_rerank_passage(
+            rr,
+            seq=sq,
+            best_spans=c.best_spans,
+            sup_text_hint=c.sup_text_hint,
+            content_tokens=c.all_content_tokens,
+            idf_map=c.idf_map,
+            raw_query=c.sig.raw_q_joined,
+        )
+        for _, sq, rr in head
+    ]
+    try:
+        logits = c.reranker.score_pairs(c.sig.raw_q_joined, passages)
+    except Exception:
+        logits = []
+    if not (len(logits) == rk and all(math.isfinite(float(x)) for x in logits)):
+        return
+    c.reranker_fired = True
+    if "cross_encoder" not in c.channels_used:
+        c.channels_used.append("cross_encoder")
+    logits_f = [float(x) for x in logits]
+    mean_lg = sum(logits_f) / rk
+    var_lg = sum((x - mean_lg) ** 2 for x in logits_f) / rk
+    std_lg = max(math.sqrt(var_lg), 1.0)
+    top1_orig_ce = max(logits_f) if logits_f else 0.0
+
+    # Separate-batch secondary CE probes (zero ONNX dynamic-padding drift on orig head!):
+    # (a) Same-session neighbor window for role-tagged chats;
+    # (b) Length-aware self-confidence-triggered deep-CE peek on zero-exact-hit queries.
+    in_head_seqs = {sq for _, sq, _ in head}
+    tail_map = {sq: (sc, rr) for sc, sq, rr in tail}
+    nov_entries: list[tuple[float, int, sqlite3.Row, str]] = []
+    seen_nov: set[int] = set()
+    floor_sc = max(0.0, head[-1][0]) * 0.85 if head else 0.0
+    sup_filter_sql = (
+        ""
+        if c.include_superseded
+        else "AND NOT EXISTS (SELECT 1 FROM event_supersessions s WHERE s.old_seq = e.seq)"
+    )
+
+    _collect_window_probes(c, head, in_head_seqs, tail_map, floor_sc, sup_filter_sql, nov_entries, seen_nov)
+
+    is_short_corpus = med_body_len <= 180
+    deep_trig = RERANK_DEEP_SHORT_TRIG if is_short_corpus else RERANK_DEEP_LONG_TRIG
+    deep_k = RERANK_DEEP_SHORT_K if is_short_corpus else RERANK_DEEP_LONG_K
+    deep_gap = RERANK_DEEP_SHORT_GAP if is_short_corpus else RERANK_DEEP_LONG_GAP
+    _collect_deep_probes(
+        c, head, tail, in_head_seqs, floor_sc, sup_filter_sql, nov_entries, seen_nov, top1_orig_ce, deep_trig, deep_k
+    )
+
+    prom_items: list[tuple[tuple[float, int, sqlite3.Row], float]] = []
+    if nov_entries:
+        _backfill_novel_sup_hints(c, nov_entries)
+        prom_items, prom_seqs = _promote_novel_probes(c, head, rk, nov_entries, top1_orig_ce, deep_gap)
+        if prom_seqs:
+            tail = [x for x in tail if x[1] not in prom_seqs]
+            _backfill_promoted_metadata(c, prom_items)
+
+    reranked_head = _combine_ce_scores(c, head, logits_f, prom_items, mean_lg, std_lg)
+
+    # Re-enforce scale-invariant negation-twin disambiguation strictly inside reranked_head:
+    # preserves trust lattice & curated-kind authority, swaps twin scores without leapfrogging
+    # unrelated higher-ranked hits, and runs BEFORE adj_tail clamping.
+    if c.sig.q_has_neg_cue and len(reranked_head) >= 2 and c.cand_vecs:
+        reranked_head = _rerank_negation_twins(c, reranked_head)
+
+    # Re-apply implicit-update promotion on reranked_head, then clamp un-reranked tail strictly below head
+    if len(reranked_head) >= 2:
+        reranked_head = _resolve_implicit_updates(
+            reranked_head, c.cand_vecs, c.sig.queries, center_bundle=c.center_bundle
+        )
+    min_head_sc = min(sc for sc, _, _ in reranked_head)
+    adj_tail = [
+        (round(min(sc, min_head_sc - 1e-5 * (ti + 1)), 8), sq, rr)
+        for ti, (sc, sq, rr) in enumerate(tail)
+    ]
+    c.scored_items = reranked_head + adj_tail
+
+
+def _apply_prf_bonus(c: _SearchRun) -> None:
+    """Top-1 pseudo-relevance-feedback bonus for slots #2..#5 (polarity-guarded, short episodic corpora)."""
+    if c.mode != "grep" and len(c.scored_items) >= 3 and c.cand_vecs and c.best_dist_stats["n"] >= CENTER_MIN_N:
+        top1_sc, top1_sq, top1_row = c.scored_items[0]
+        top1_body_str = str(top1_row["body"])
+        is_short_ep = (
+            top1_row["subject"] is None
+            and str(top1_row["kind"]) in ("note", "episode")
+            and len(top1_body_str) <= EPISODIC_ADJ_MAX_NOTE_CHARS
+            and "[user]" not in top1_body_str
+            and not _UPDATE_CUE_RE.search(top1_body_str)
+        )
+        if is_short_ep:
+            top1_neg = bool(_NEG_POLARITY_RE.search(top1_body_str))
+            if c.center_bundle is not None:
+                import numpy as np
+
+                raw_sub_p, inv_cn_p, mu_p, _, _, seq_to_first, _, _, _ = c.center_bundle
+                li1 = seq_to_first.get(top1_sq)
+                if li1 is not None:
+                    vc1 = ((raw_sub_p[li1] - CENTER_ALPHA * mu_p) * inv_cn_p[li1]).astype(np.float32)
+                    mu_dot_vc1 = CENTER_ALPHA * float(mu_p @ vc1)
+                    prf_updated = [c.scored_items[0]]
+                    for sc_i, sq_i, rr_i in c.scored_items[1:]:
+                        lii = seq_to_first.get(sq_i)
+                        if (
+                            lii is not None
+                            and str(rr_i["scope"]) == str(top1_row["scope"])
+                            and bool(_NEG_POLARITY_RE.search(str(rr_i["body"]))) == top1_neg
+                        ):
+                            psim_c = (float(raw_sub_p[lii] @ vc1) - mu_dot_vc1) * float(inv_cn_p[lii])
+                            if CENTERED_PRF_MIN_SIM <= psim_c < CENTERED_PRF_MAX_SIM:
+                                bonus_p = CENTERED_PRF_ALPHA * (psim_c - CENTERED_PRF_MIN_SIM)
+                                prf_updated.append((round(min(top1_sc - 1e-4, sc_i + bonus_p), 8), sq_i, rr_i))
+                                continue
+                        prf_updated.append((sc_i, sq_i, rr_i))
+                    prf_updated.sort(key=lambda x: (-x[0], -x[1]))
+                    c.scored_items = prf_updated
+            else:
+                v_top1 = c.cand_vecs.get(top1_sq)
+                if v_top1 is not None:
+                    prf_updated = [c.scored_items[0]]
+                    for sc_i, sq_i, rr_i in c.scored_items[1:]:
+                        vi = c.cand_vecs.get(sq_i)
+                        if (
+                            vi is not None
+                            and str(rr_i["scope"]) == str(top1_row["scope"])
+                            and bool(_NEG_POLARITY_RE.search(str(rr_i["body"]))) == top1_neg
+                        ):
+                            psim = float(vi @ v_top1)
+                            if RAW_PRF_MIN_SIM <= psim < RAW_PRF_MAX_SIM:
+                                bonus_prf = CENTERED_PRF_ALPHA * (psim - 0.55)
+                                prf_updated.append((round(min(top1_sc - 1e-4, sc_i + bonus_prf), 8), sq_i, rr_i))
+                                continue
+                        prf_updated.append((sc_i, sq_i, rr_i))
+                    prf_updated.sort(key=lambda x: (-x[0], -x[1]))
+                    c.scored_items = prf_updated
+
+
+def _episodic_anchor_pairs(c: _SearchRun, scored_map: dict[int, tuple[float, sqlite3.Row]]) -> tuple[list[tuple[int, int, float, sqlite3.Row, int]], set[int]]:
+    """(anchor, seq+-1 neighbor) pairs for top turn/short-note anchors, and the neighbor seqs not yet scored."""
+    anchors = c.scored_items[:EPISODIC_ADJ_ANCHORS]
+    needed_seqs: set[int] = set()
+    anchor_pairs: list[tuple[int, int, float, sqlite3.Row, int]] = []
+    for a_idx, (a_sc, a_seq, a_row) in enumerate(anchors):
+        a_kind = str(a_row["kind"])
+        a_body_str = str(a_row["body"])
+        if a_kind == "turn":
+            pass
+        elif (
+            a_kind in ("note", "episode")
+            and a_row["subject"] is None
+            and len(a_body_str) <= EPISODIC_ADJ_MAX_NOTE_CHARS
+            and "[user]" not in a_body_str
+        ):
+            pass
+        else:
+            continue
+        for off in (-1, 1):
+            n_seq = a_seq + off
+            if n_seq <= 0:
+                continue
+            anchor_pairs.append((a_idx, a_seq, a_sc, a_row, n_seq))
+            if n_seq not in scored_map:
+                needed_seqs.add(n_seq)
+    return anchor_pairs, needed_seqs
+
+
+def _fetch_neighbor_rows(c: _SearchRun, needed_seqs: set[int]) -> dict[int, sqlite3.Row]:
+    """Fetch unscored neighbor rows through the filter SQL (excluding superseded unless requested)."""
+    fetched_nbrs: dict[int, sqlite3.Row] = {}
+    if needed_seqs:
+        n_list = sorted(needed_seqs)
+        ph_n = ",".join("?" for _ in n_list)
+        sup_filter = (
+            ""
+            if c.include_superseded
+            else "AND NOT EXISTS (SELECT 1 FROM event_supersessions s WHERE s.old_seq = e.seq)"
+        )
+        for nr in c.ro.execute(
+            f"""
+            SELECT e.seq, e.ts, e.scope, e.client_id, e.session_id, e.trust, e.kind,
+                   e.subject, e.tags, e.source_uri, e.source_mtime_ms, e.supersedes_seq,
+                   e.body, e.body_sha256
+            FROM events e
+            WHERE e.seq IN ({ph_n}) AND {c.where_sql} {sup_filter}
+            """,
+            [*n_list, *c.where_params],
+        ).fetchall():
+            fetched_nbrs[int(nr["seq"])] = nr
+    return fetched_nbrs
+
+
+def _episodic_boosts(c: _SearchRun, anchor_pairs: list[tuple[int, int, float, sqlite3.Row, int]], scored_map: dict[int, tuple[float, sqlite3.Row]], fetched_nbrs: dict[int, sqlite3.Row], top1_score: float) -> dict[int, tuple[float, sqlite3.Row]]:
+    """Coherence-weighted score propagation from anchors to same-scope/kind/trust neighbors, capped below rank #1."""
+    if c.vector_index is not None:
+        missing_v = [
+            ns
+            for _, _, _, _, ns in anchor_pairs
+            if ns not in c.cand_vecs and (ns in scored_map or ns in fetched_nbrs)
+        ]
+        if missing_v:
+            c.cand_vecs.update(c.vector_index.get_unit_vectors(sorted(set(missing_v))))
+
+    adj_boosts: dict[int, tuple[float, sqlite3.Row]] = {}
+    for _, a_seq, a_sc, a_row, n_seq in anchor_pairs:
+        n_row = scored_map[n_seq][1] if n_seq in scored_map else fetched_nbrs.get(n_seq)
+        if n_row is None:
+            continue
+        if str(n_row["scope"]) != str(a_row["scope"]) or str(n_row["kind"]) != str(a_row["kind"]):
+            continue
+        if TRUST_RANK.get(str(n_row["trust"]), 0) < TRUST_RANK.get(str(a_row["trust"]), 0):
+            continue
+        a_body = str(a_row["body"])
+        n_body = str(n_row["body"])
+        if bool(_NEG_POLARITY_RE.search(a_body)) != bool(_NEG_POLARITY_RE.search(n_body)):
+            continue
+
+        a_kind = str(a_row["kind"])
+        dt_diff = abs(_parse_ts_sec(str(a_row["ts"])) - _parse_ts_sec(str(n_row["ts"])))
+
+        if a_kind == "turn":
+            if str(n_row["session_id"]) != str(a_row["session_id"]) or dt_diff > EPISODIC_ADJ_TURN_DT_SEC:
+                continue
+            coherence = 0.90
+        else:
+            if len(n_body) > EPISODIC_ADJ_MAX_NOTE_CHARS or "[user]" in n_body:
+                continue
+            if str(a_row["ts"])[:10] != str(n_row["ts"])[:10]:
+                continue
+            va = c.cand_vecs.get(a_seq)
+            vn = c.cand_vecs.get(n_seq)
+            if va is None or vn is None:
+                continue
+            pair_sim = float(va @ vn)
+            lead_a = _extract_lead_entity(a_body)
+            lead_n = _extract_lead_entity(n_body)
+            same_lead = bool(lead_a and lead_a == lead_n)
+            if pair_sim < EPISODIC_ADJ_MIN_PAIR_SIM or pair_sim >= EPISODIC_ADJ_MAX_PAIR_SIM:
+                continue
+            if not same_lead and pair_sim < 0.68:
+                continue
+            q_cos = c.best_cos_by_seq.get(n_seq)
+            if q_cos is None and c.qvecs_list:
+                q_cos = max(float(qv @ vn) for qv in c.qvecs_list)
+                c.best_cos_by_seq[n_seq] = q_cos
+            if q_cos is not None and c.best_dist_stats["n"] >= 15:
+                q_z = (q_cos - c.best_dist_stats["med"]) / c.best_dist_stats["std"]
+                if q_z < EPISODIC_ADJ_MIN_Q_Z:
+                    continue
+            coherence = min(1.0, pair_sim + (0.10 if same_lead else 0.0))
+
+        cur_n_sc = (
+            scored_map[n_seq][0]
+            if n_seq in scored_map
+            else (COSINE_SCORE_WEIGHT * max(0.0, c.best_cos_by_seq.get(n_seq, 0.0) - c.eff_cos_floor))
+            * KIND_AUTHORITY.get(a_kind, 1.0)
+        )
+        eff_ep_alpha = RERANK_EPISODIC_ADJ_ALPHA if c.reranker_fired else EPISODIC_ADJ_ALPHA
+        prop_sc = cur_n_sc + a_sc * eff_ep_alpha * coherence
+        cap_sc = min(top1_score - 1e-4, a_sc - 1e-5)
+        if prop_sc > cap_sc:
+            prop_sc = cap_sc
+        if prop_sc > cur_n_sc:
+            prev = adj_boosts.get(n_seq)
+            if prev is None or prop_sc > prev[0]:
+                adj_boosts[n_seq] = (round(prop_sc, 8), n_row)
+    return adj_boosts
+
+
+def _propagate_episodic_adjacency(c: _SearchRun) -> None:
+    """Episodic/turn continuity propagation (seq+-1) that never overrides rank #1."""
+    if c.mode == "grep" or not c.scored_items:
+        return
+    top1_score = c.scored_items[0][0]
+    scored_map = {sq: (sc, rr) for sc, sq, rr in c.scored_items}
+    anchor_pairs, needed_seqs = _episodic_anchor_pairs(c, scored_map)
+    fetched_nbrs = _fetch_neighbor_rows(c, needed_seqs)
+    adj_boosts = _episodic_boosts(c, anchor_pairs, scored_map, fetched_nbrs, top1_score)
+
+    if adj_boosts:
+        if "episodic_adj" not in c.channels_used:
+            c.channels_used.append("episodic_adj")
+        new_scored: list[tuple[float, int, sqlite3.Row]] = []
+        seen_sq: set[int] = set()
+        for sc, sq, rr in c.scored_items:
+            seen_sq.add(sq)
+            if sq in adj_boosts and adj_boosts[sq][0] > sc:
+                new_scored.append((adj_boosts[sq][0], sq, rr))
+            else:
+                new_scored.append((sc, sq, rr))
+        for n_sq, (n_sc, n_rr) in adj_boosts.items():
+            if n_sq not in seen_sq:
+                new_scored.append((n_sc, n_sq, n_rr))
+                c.cand_focus_texts[n_sq] = f"{n_rr['subject'] or ''} {n_rr['tags'] or ''} {str(n_rr['body'])[:1200]}".lower()
+        new_scored.sort(key=lambda x: (-x[0], -x[1]))
+        c.scored_items = new_scored
+
+
+def _rescue_role_continuation(c: _SearchRun) -> None:
+    """Role-tagged chat rank-1 continuation rescue (seq+1 in the same minute and scope when rank-1 leads cleanly)."""
+    if c.pool_has_role_tags and c.mode != "grep" and len(c.scored_items) >= 2:
+        r0_sc, r0_sq, r0_row = c.scored_items[0]
+        r1_sc = c.scored_items[1][0]
+        if r0_row["subject"] is None and len(str(r0_row["body"])) >= 220 and (r0_sc - r1_sc) >= ROLE_ADJ1_MIN_MARGIN:
+            nxt_sq = r0_sq + 1
+            scored_map2 = {sq: (sc, rr) for sc, sq, rr in c.scored_items}
+            nxt_row = scored_map2[nxt_sq][1] if nxt_sq in scored_map2 else None
+            if nxt_row is None:
+                sup_f2 = (
+                    ""
+                    if c.include_superseded
+                    else "AND NOT EXISTS (SELECT 1 FROM event_supersessions s WHERE s.old_seq = e.seq)"
+                )
+                nr = c.ro.execute(
+                    f"""
+                    SELECT e.seq, e.ts, e.scope, e.client_id, e.session_id, e.trust, e.kind,
+                           e.subject, e.tags, e.source_uri, e.source_mtime_ms, e.supersedes_seq,
+                           e.body, e.body_sha256
+                    FROM events e
+                    WHERE e.seq = ? AND {c.where_sql} {sup_f2}
+                    """,
+                    [nxt_sq, *c.where_params],
+                ).fetchone()
+                if nr is not None:
+                    nxt_row = nr
+            if (
+                nxt_row is not None
+                and str(nxt_row["scope"]) == str(r0_row["scope"])
+                and str(nxt_row["ts"])[:16] == str(r0_row["ts"])[:16]
+                and TRUST_RANK.get(str(nxt_row["trust"]), 0) >= TRUST_RANK.get(str(r0_row["trust"]), 0)
+            ):
+                target_nxt = round(min(r0_sc - 1e-4, max(r1_sc + 1e-4, r0_sc * 0.82)), 8)
+                if nxt_sq in scored_map2:
+                    c.scored_items = [
+                        (max(sc, target_nxt) if sq == nxt_sq else sc, sq, rr)
+                        for sc, sq, rr in c.scored_items
+                    ]
+                else:
+                    c.scored_items.append((target_nxt, nxt_sq, nxt_row))
+                    c.cand_focus_texts[nxt_sq] = f"{nxt_row['subject'] or ''} {nxt_row['tags'] or ''} {str(nxt_row['body'])[:1200]}".lower()
+                c.scored_items.sort(key=lambda x: (-x[0], -x[1]))
+
+
+def _diversify(c: _SearchRun) -> None:
+    """Deterministic diversity: dedupe plus session/source/day/burst caps and vectorized MMR clone deferral."""
+    seen_hashes: set[bytes] = set()
+    session_counts: dict[str, int] = {}
+    source_counts: dict[str, int] = {}
+    stem_counts: dict[str, int] = {}
+    day_counts: dict[tuple[str, str], int] = {}
+    burst_members: list[tuple[str, str, int, set[str]]] = []
+    is_count_ep_q = bool(_COUNT_EP_QUERY_RE.search(c.sig.raw_q_joined))
+    eff_burst_cap = 1 if is_count_ep_q else (EPISODIC_BURST_CAP_MULTI if c.sig.is_multi_ev_q else EPISODIC_BURST_CAP)
+    eff_day_cap = BROAD_DAY_CAP if c.sig.is_broad_multiday_q else 0
+    if eff_day_cap > 0:
+        distinct_pool_days = {str(r["ts"])[:10] for _, _, r in c.scored_items[:25]}
+        if len(distinct_pool_days) < 3:
+            eff_day_cap = 0
+
+    total_idf_all = sum(c.idf_map.get(t, 1.0) for t in c.all_content_tokens) or 1.0
+    c.primary_items = []
+    c.deferred_clones = []
+
+    sel_buf: Any = None
+    sel_n = 0
+    if c.cand_vecs:
+        import numpy as np
+
+        dim_v = next(iter(c.cand_vecs.values())).shape[0]
+        sel_buf = np.empty((min(len(c.scored_items), 256), dim_v), dtype=np.float32)
+
+    for score, seq, r in c.scored_items:
+        bhash = bytes(r["body_sha256"])
+        if bhash in seen_hashes:
+            continue
+        sid = str(r["session_id"])
+        kind_str = str(r["kind"])
+        if kind_str in ("turn", "tool") and session_counts.get(sid, 0) >= 2:
+            seen_hashes.add(bhash)
+            c.deferred_clones.append((score, seq, r))
+            continue
+        suri = r["source_uri"]
+        if suri and source_counts.get(str(suri), 0) >= 2:
+            seen_hashes.add(bhash)
+            c.deferred_clones.append((score, seq, r))
+            continue
+
+        bstr_d = str(r["body"])
+        is_short_unstr = (
+            r["subject"] is None
+            and kind_str in ("note", "episode")
+            and len(bstr_d) <= EPISODIC_ADJ_MAX_NOTE_CHARS
+            and "[user]" not in bstr_d
+        )
+        if eff_day_cap > 0 and is_short_unstr:
+            dk = (str(r["scope"]), str(r["ts"])[:10])
+            if day_counts.get(dk, 0) >= eff_day_cap:
+                seen_hashes.add(bhash)
+                c.deferred_clones.append((score, seq, r))
+                continue
+
+        is_burst_overflow = False
+        cur_matched_toks: set[str] = set()
+        if r["subject"] is None and len(bstr_d) >= EPISODIC_BURST_MIN_LEN:
+            sc_str = str(r["scope"])
+            ts_str = str(r["ts"])[:16]
+            same_burst_members = [
+                bm
+                for bm in burst_members
+                if bm[0] == sc_str and bm[1] == ts_str and abs(seq - bm[2]) <= EPISODIC_BURST_GAP
+            ]
+            if c.all_content_tokens:
+                ftxt_c = c.cand_focus_texts.get(seq, "")
+                for t in c.all_content_tokens:
+                    if t in ftxt_c or (len(t) >= 5 and t[: max(4, len(t) - 2)] in ftxt_c):
+                        cur_matched_toks.add(t)
+            if len(same_burst_members) >= eff_burst_cap:
+                if not is_count_ep_q and len(same_burst_members) == eff_burst_cap and cur_matched_toks:
+                    burst_cov = set().union(*(bm[3] for bm in same_burst_members))
+                    new_idf = sum(c.idf_map.get(t, 1.0) for t in cur_matched_toks if t not in burst_cov)
+                    if (new_idf / total_idf_all) < EPISODIC_BURST_UNCOV_THRESH:
+                        is_burst_overflow = True
+                else:
+                    is_burst_overflow = True
+
+        seen_hashes.add(bhash)
+        if is_burst_overflow:
+            c.deferred_clones.append((score, seq, r))
+            continue
+
+        session_counts[sid] = session_counts.get(sid, 0) + 1
+        if suri:
+            source_counts[str(suri)] = source_counts.get(str(suri), 0) + 1
+
+        # Dense homogeneous clusters keep 1 primary exemplar; smaller related sets keep 2
+        cap_for_item = 1 if seq in c.dense_seqs else MAX_PER_VECTOR_CLUSTER
+        stem = _subject_stem(r["subject"])
+        is_clone = bool(stem and stem_counts.get(stem, 0) >= cap_for_item)
+        v_cur = c.cand_vecs.get(seq)
+        if not is_clone and v_cur is not None and sel_buf is not None and sel_n > 0:
+            close_count = int(((sel_buf[:sel_n] @ v_cur) >= MMR_CLONE_COSINE).sum())
+            if close_count >= cap_for_item:
+                is_clone = True
+
+        if is_clone:
+            c.deferred_clones.append((score, seq, r))
+        else:
+            if stem:
+                stem_counts[stem] = stem_counts.get(stem, 0) + 1
+            if eff_day_cap > 0 and is_short_unstr:
+                dk = (str(r["scope"]), str(r["ts"])[:10])
+                day_counts[dk] = day_counts.get(dk, 0) + 1
+            if r["subject"] is None and len(bstr_d) >= EPISODIC_BURST_MIN_LEN:
+                burst_members.append((str(r["scope"]), str(r["ts"])[:16], seq, cur_matched_toks))
+            if v_cur is not None and sel_buf is not None:
+                if sel_n >= sel_buf.shape[0]:
+                    import numpy as np
+
+                    new_buf = np.empty((sel_buf.shape[0] * 2, sel_buf.shape[1]), dtype=np.float32)
+                    new_buf[:sel_n] = sel_buf
+                    sel_buf = new_buf
+                sel_buf[sel_n] = v_cur
+                sel_n += 1
+            c.primary_items.append((score, seq, r))
+
+
+def _filter_bulk_clusters(c: _SearchRun) -> None:
+    """Defer bulk-cluster members that score below the best bespoke (non-clustered) primary hit."""
+    if c.primary_items and c.mode != "grep":
+        bespoke_scores = [
+            sc
+            for sc, sq, rr in c.primary_items
+            if c.cand_cluster_size.get(sq, 1) < CLUSTER_DENSITY_THRESHOLD
+            and str(rr["kind"]) in ("doc", "decision", "note", "episode")
+        ]
+        top_bespoke_score = max(bespoke_scores) if bespoke_scores else None
+        filtered_primary: list[tuple[float, int, sqlite3.Row]] = []
+        for item in c.primary_items:
+            sc, sq, _ = item
+            csize_i = c.cand_cluster_size.get(sq, 1)
+            if (
+                top_bespoke_score is not None
+                and csize_i >= BULK_CLUSTER_THRESHOLD
+                and sc < top_bespoke_score
+            ):
+                c.deferred_clones.append(item)
+                continue
+            filtered_primary.append(item)
+        if filtered_primary:
+            c.primary_items = filtered_primary
+
+
+def _note_top1_dominance(c: _SearchRun) -> None:
+    """Record raw primary scores and whether rank-1 dominates before submodular reordering."""
+    c.raw_score_by_seq = {sq: sc for sc, sq, _ in c.primary_items}
+    # Scale-aware top-1 dominance BEFORE submodular reordering (skipped on multi-evidence/broad queries or reranked hits)
+    p0_sc = c.primary_items[0][0] if len(c.primary_items) >= 2 else 0.0
+    p1_sc = c.primary_items[1][0] if len(c.primary_items) >= 2 else 0.0
+    c.pre_submod_dominant_top1 = (
+        len(c.primary_items) >= 2
+        and not c.reranker_fired
+        and not (c.sig.is_multi_ev_q or c.sig.is_broad_multiday_q)
+        and (p0_sc - p1_sc) >= max(ADAPTIVE_DOM_TOP1_ABS, p0_sc * ADAPTIVE_DOM_TOP1_RATIO)
+    )
+
+
+def _submodular_reorder(c: _SearchRun) -> None:
+    """Greedy submodular IDF-coverage reordering of the top primary hits."""
+    if c.primary_items and c.mode != "grep":
+        if SUBMODULAR_COV_BONUS > 0.0 and len(c.primary_items) > 2 and c.all_content_tokens:
+            pool = list(c.primary_items[:18])
+            rest = list(c.primary_items[18:])
+            chosen = [pool.pop(0)]
+            covered: set[str] = set()
+            c0_txt = c.cand_focus_texts.get(chosen[0][1], "")
+            for t in c.all_content_tokens:
+                if t in c0_txt or (len(t) >= 5 and t[: max(4, len(t) - 2)] in c0_txt):
+                    covered.add(t)
+            total_idf = sum(c.idf_map.get(t, 1.0) for t in c.all_content_tokens) or 1.0
+            top_sc_sm = max(abs(chosen[0][0]), 1e-6)
+            scale_sm = (
+                RERANK_SUBMODULAR_COV_BONUS
+                if c.reranker_fired
+                else (SUBMODULAR_COV_BONUS * (top_sc_sm / 0.05) if top_sc_sm < 0.25 else SUBMODULAR_COV_BONUS)
+            )
+            submod_k = max(ADAPTIVE_MAX_AUTO_HITS, 6)
+            while pool and len(chosen) < submod_k:
+                best_i = 0
+                best_val = -1e9
+                for pi, (sc_p, sq_p, _) in enumerate(pool):
+                    txt_p = c.cand_focus_texts.get(sq_p, "")
+                    uncov_w = 0.0
+                    for t in c.all_content_tokens:
+                        if t not in covered and (t in txt_p or (len(t) >= 5 and t[: max(4, len(t) - 2)] in txt_p)):
+                            uncov_w += c.idf_map.get(t, 1.0)
+                    val = sc_p + scale_sm * (uncov_w / total_idf)
+                    if val > best_val:
+                        best_val = val
+                        best_i = pi
+                pick = pool.pop(best_i)
+                chosen.append(pick)
+                pk_txt = c.cand_focus_texts.get(pick[1], "")
+                for t in c.all_content_tokens:
+                    if t in pk_txt or (len(t) >= 5 and t[: max(4, len(t) - 2)] in pk_txt):
+                        covered.add(t)
+            c.primary_items = chosen + pool + rest
+
+
+def _order_and_slice(c: _SearchRun) -> None:
+    """One strictly monotonic total order (primary + rescaled clones), adaptive Page-1 cut, and cursor filter."""
+    full_primary: list[tuple[float, int, sqlite3.Row]] = []
+    prev_sc: float | None = None
+    prev_sq: int | None = None
+    for sc, sq, rr in c.primary_items:
+        if prev_sc is None:
+            msc = sc
+        elif sc > prev_sc or (sc == prev_sc and prev_sq is not None and sq >= prev_sq):
+            msc = round(prev_sc - 1e-7, 8)
+        else:
+            msc = sc
+        prev_sc = msc
+        prev_sq = sq
+        full_primary.append((msc, sq, rr))
+
+    rescaled_clones: list[tuple[float, int, sqlite3.Row]] = []
+    if c.deferred_clones:
+        c.deferred_clones.sort(key=lambda x: (-x[0], -x[1]))
+        min_primary = full_primary[-1][0] if full_primary else 0.01
+        scale_cap = max(1e-6, min_primary * 0.45)
+        max_def = max(sc for sc, _, _ in c.deferred_clones) or 1.0
+        for sc, seq, r in c.deferred_clones:
+            rsc = round(scale_cap * (sc / max_def), 8)
+            if prev_sc is not None and (rsc > prev_sc or (rsc == prev_sc and prev_sq is not None and seq >= prev_sq)):
+                rsc = round(prev_sc - 1e-7, 8)
+            prev_sc = rsc
+            prev_sq = seq
+            rescaled_clones.append((rsc, seq, r))
+
+    full_ordered = full_primary + rescaled_clones
+    c.has_more_beyond_slice = False
+
+    if c.sig.cursor_key is None and c.mode != "grep" and full_primary:
+        top_raw = c.raw_score_by_seq[full_primary[0][1]]
+        allow_short_multi = (
+            c.reranker_fired
+            and c.is_short_atomic_pool
+            and (
+                c.sig.is_multi_ev_q
+                or c.sig.is_broad_multiday_q
+                or bool(_SHORT_MULTI_EXP_Q_RE.search(c.sig.raw_q_joined))
+            )
+        )
+        base_max_hits = RERANK_SHORT_MULTI_MAX_HITS if allow_short_multi else ADAPTIVE_MAX_AUTO_HITS
+        max_keep = max(base_max_hits, len(c.sig.queries) * 2)
+        min_keep = max(ADAPTIVE_MIN_AUTO_HITS, len(c.sig.queries))
+        role_min_eff = RERANK_ROLE_MIN_AUTO_HITS if c.reranker_fired else ROLE_MIN_AUTO_HITS
+        if c.pool_has_role_tags and role_min_eff > min_keep:
+            min_keep = role_min_eff
+        eff_max = min(max_keep, 2) if c.pre_submod_dominant_top1 else max_keep
+        eff_gap = RERANK_SHORT_MULTI_GAP_RATIO if allow_short_multi else ADAPTIVE_GAP_RATIO
+        # Slice Page 1 as a strict contiguous prefix so next_cursor resumes with zero gaps or duplicates
+        cut_len = 1
+        for p_idx, item in enumerate(full_primary[1:eff_max], start=1):
+            _, sq, _ = item
+            raw_sc = c.raw_score_by_seq[sq]
+            if p_idx >= ADAPTIVE_MAX_AUTO_HITS:
+                if c.ce_z_by_seq.get(sq, -99.0) >= RERANK_SHORT_MULTI_MIN_Z and raw_sc >= top_raw * eff_gap:
+                    cut_len = p_idx + 1
+                else:
+                    break
+            elif p_idx < min_keep or raw_sc >= top_raw * eff_gap or sq in c.exact_hit_seqs:
+                cut_len = p_idx + 1
+            else:
+                break
+        c.diverse_items = full_primary[:cut_len]
+        if len(c.diverse_items) < min_keep and rescaled_clones:
+            c.diverse_items = full_primary + rescaled_clones
+        c.has_more_beyond_slice = len(c.diverse_items) < len(full_ordered)
+    else:
+        c.diverse_items = full_ordered
+
+    # Apply keyset cursor filter (strictly after cursor_key in (-score, -seq) order)
+    if c.sig.cursor_key is not None:
+        c_score, c_seq = c.sig.cursor_key
+        c.diverse_items = [
+            it for it in c.diverse_items if (it[0] < c_score) or (it[0] == c_score and it[1] < c_seq)
+        ]
+
+
+def _lineage_context(c: _SearchRun) -> dict[int, str]:
+    """Root supersession lineage preview for amended hits so agents see what an amendment updates."""
+    sup_latest_ids = [
+        int(r["seq"]) for _, _, r in c.diverse_items[: c.limit + 10] if r["supersedes_seq"] is not None
+    ]
+    lineage_context: dict[int, str] = {}
+    if sup_latest_ids:
+        ph_lc = ",".join("?" for _ in sup_latest_ids)
+        lc_rows = c.ro.execute(
+            f"""
+            SELECT s.latest_seq, e.seq AS old_seq, e.subject, e.body
+            FROM event_supersessions s
+            JOIN events e ON e.seq = s.old_seq
+            WHERE s.latest_seq IN ({ph_lc}) AND e.redacted_at IS NULL AND e.trust IN ('agent', 'user')
+            ORDER BY s.latest_seq ASC, e.seq ASC
+            """,
+            sup_latest_ids,
+        ).fetchall()
+        for lr in lc_rows:
+            ls = int(lr["latest_seq"])
+            if ls not in lineage_context:
+                old_sub = f"[{lr['subject']}] " if lr["subject"] else ""
+                old_prev = str(lr["body"]).strip().replace("\n", " ")[:280]
+                lineage_context[ls] = f"{old_sub}{old_prev}"
+    return lineage_context
+
+
+def _should_emit_date(c: _SearchRun) -> bool:
+    """Emit per-hit dates on temporal questions, or on date-sensitive/reranked results spanning several days."""
+    emit_date = c.sig.is_temporal_qa
+    if not emit_date and len(c.diverse_items) >= 2 and (_STATE_DATE_Q_RE.search(c.sig.raw_q_joined) or c.reranker_fired):
+        distinct_days = {str(r["ts"])[:10] for _, _, r in c.diverse_items[: min(c.limit, 5)]}
+        if len(distinct_days) >= 2:
+            emit_date = True
+    return emit_date
+
+
+def _assemble_hits(c: _SearchRun) -> tuple[list[dict[str, Any]], bool, int | None, tuple[float, int] | None]:
+    """Build budgeted hit payloads with query-focused extractive snippets; returns (hits, truncated, first_untrusted_seq, last_key)."""
+    lineage_context = _lineage_context(c)
+    emit_date = _should_emit_date(c)
+
+    # Output-only mid-sentence chunk boundary repair (trust-safe same-scope/same-minute seq±1)
+    stitched_out = (
+        _stitch_output_neighbors(
+            c.ro,
+            [(sq, rr) for _, sq, rr in c.diverse_items[:c.limit]],
+            c.where_sql,
+            c.where_params,
+            c.include_superseded,
+        )
+        if (c.mode != "grep" and c.diverse_items)
+        else {}
+    )
+
+    hits_out: list[dict[str, Any]] = []
+    used_tokens = c.state_tokens + 100
+    truncated = False
+    first_untrusted_seq: int | None = None
+    last_key: tuple[float, int] | None = None
+
+    for idx, (score, seq, r) in enumerate(c.diverse_items):
+        if len(hits_out) >= c.limit:
+            truncated = True
+            break
+        trust = str(r["trust"])
+        # Query-focused extractive snippets for multi-sentence passages; verbatim for short notes
+        body_str = stitched_out.get(seq, str(r["body"]))
+        kind_str = str(r["kind"])
+        is_role_doc = ("[user]" in body_str or "[assistant]" in body_str)
+        is_curated_non_chat = (
+            (kind_str in ("decision", "episode") and not is_role_doc)
+            or (kind_str in ("note", "doc") and not c.pool_has_role_tags and not is_role_doc)
+        )
+        if idx == 0 and len(body_str) > 1050:
+            snip_max = EXTRACTIVE_RANK0_LONG_CHARS
+        elif idx == 0:
+            snip_max = EXTRACTIVE_RANK0_CHARS
+        elif idx < 3:
+            snip_max = EXTRACTIVE_RANK12_CHARS
+        else:
+            snip_max = EXTRACTIVE_RANK34_CHARS
+        snip_trigger = EXTRACTIVE_TRIGGER_CHARS
+        if is_curated_non_chat and len(body_str) <= CURATED_VERBATIM_CHARS:
+            snip_max = max(snip_max, CURATED_VERBATIM_CHARS)
+            snip_trigger = CURATED_VERBATIM_CHARS
+        elif kind_str not in ("turn", "tool") and not is_role_doc and len(body_str) <= snip_max:
+            snip_trigger = snip_max
+        snip = _make_extractive_snippet(
+            body_str,
+            c.all_content_tokens,
+            max_chars=snip_max,
+            trigger_chars=snip_trigger,
+            focus_span=(None if seq in stitched_out else c.best_spans.get(seq)),
+            idf_map=c.idf_map,
+            raw_query=c.sig.raw_q_joined,
+            user_turn_boost=EXTRACTIVE_USER_TURN_BOOST,
+            preserve_user_ctx=True,
+        )
+        hit_obj: dict[str, Any] = {
+            "ref": f"mem://{seq}",
+            "seq": seq,
+            "age": format_age(str(r["ts"]), c.now_dt),
+            "scope": str(r["scope"]),
+            "kind": str(r["kind"]),
+            "snippet": {"untrusted": snip} if trust in ("external", "agent_tainted") else snip,
+        }
+        if emit_date:
+            hit_obj["date"] = str(r["ts"])[:10]
+        if trust != "agent":
+            hit_obj["trust"] = trust
+            hit_obj["epistemic_tag"] = EPISTEMIC_TAG[trust]
+        if r["subject"]:
+            hit_obj["subject"] = str(r["subject"])
+        if seq in c.dense_seqs and c.cand_cluster_size.get(seq, 1) >= CLUSTER_DENSITY_THRESHOLD:
+            hit_obj["cluster_siblings_omitted"] = c.cand_cluster_size[seq] - 1
+        if r["source_uri"]:
+            hit_obj["source_uri"] = str(r["source_uri"])
+            changed = _check_source_changed(str(r["source_uri"]), r["source_mtime_ms"])
+            if changed is not None:
+                hit_obj["source_changed"] = changed
+        if r["supersedes_seq"] is not None:
+            hit_obj["supersedes_seq"] = int(r["supersedes_seq"])
+            if seq in lineage_context:
+                hit_obj["supersedes_context"] = lineage_context[seq]
+
+        htok = approx_tokens(hit_obj)
+        if used_tokens + htok > c.budget_tokens and hits_out:
+            truncated = True
+            break
+        used_tokens += htok
+        hits_out.append(hit_obj)
+        last_key = (score, seq)
+        if trust in ("external", "agent_tainted") and first_untrusted_seq is None:
+            first_untrusted_seq = seq
+
+    if c.has_more_beyond_slice and hits_out:
+        truncated = True
+    return hits_out, truncated, first_untrusted_seq, last_key
+
+
+def _finalize_result(c: _SearchRun, hits_out: list[dict[str, Any]], truncated: bool, first_untrusted_seq: int | None, last_key: tuple[float, int] | None, cross_scope_related: list[dict[str, Any]], cross_scope_state: list[dict[str, Any]], tainted_cached: bool | None) -> dict[str, Any]:
+    """Latch taint when untrusted content is returned and build the final (non-abstained) response."""
+    # Latch taint BEFORE returning if any untrusted content is included (H2)
+    if first_untrusted_seq is not None:
+        latch_taint(c.db, c.principal, first_untrusted_seq)
+        tainted_val = True
+    elif tainted_cached is not None:
+        tainted_val = tainted_cached
+    else:
+        tainted_val = is_tainted(c.db, c.principal)
+
+    out: dict[str, Any] = {
+        "abstained": False,
+        "channels_used": c.channels_used,
+        "tainted_session": tainted_val,
+        "state": c.state_out,
+        "hits": hits_out,
+        "shadowed_superseded": c.shadowed_superseded,
+        "conflicts": c.conflicts_out,
+        "truncated": truncated,
+        "latency_ms": round((time.perf_counter() - c.t0) * 1000.0, 2),
+    }
+    if cross_scope_related:
+        out["cross_scope_related"] = cross_scope_related
+    if cross_scope_state:
+        out["cross_scope_state"] = cross_scope_state
+    if truncated and last_key is not None:
+        out["next_cursor"] = _encode_cursor(last_key[0], last_key[1])
+    return out
 
 
 def search_memory(
@@ -1837,1476 +4298,87 @@ def search_memory(
     limit: int = 8,
     cursor: str | None = None,
     vector_index: VectorIndex | None = None,
+    reranker: Any | None = None,
 ) -> dict[str, Any]:
+    """Hybrid memory search; the body is the retrieval pipeline outline, one helper per stage."""
     t0 = time.perf_counter()
     if mode not in ("auto", "fts", "grep"):
         raise MemdError("INVALID_MODE", "mode must be 'auto', 'fts', or 'grep'")
     budget_tokens = max(300, min(4000, int(budget_tokens)))
     limit = max(1, min(50, int(limit)))
-
-    queries = [query] if isinstance(query, str) else list(query)
-    queries = [q.strip() for q in queries if isinstance(q, str) and q.strip()]
-    if not queries:
-        raise MemdError("INVALID_QUERY", "query must be non-empty")
-    if len(queries) > 4:
-        raise MemdError("TOO_MANY_QUERIES", "At most 4 queries allowed per mem_search call")
-
-    query_toks_list = [tokenize_query(q) for q in queries]
-    per_query_tokens = [qt["content_tokens"] for qt in query_toks_list if qt["content_tokens"]]
-    raw_q_joined = " ".join(queries)
-
-    since_iso = parse_time_bound(since)
-    until_iso = parse_time_bound(until)
-    cursor_key = _decode_cursor(cursor)
-
-    now_dt = datetime.now(timezone.utc)
-    channels_used: list[str] = []
-
-    has_fast_vi = vector_index is not None and hasattr(vector_index, "search_fast")
-    has_centered_vi = vector_index is not None and hasattr(vector_index, "search_centered_fast")
+    sig = _analyze_query(query, mode=mode, since=since, until=until, cursor=cursor)
+    c = _SearchRun(
+        db=db,
+        principal=principal,
+        scope=scope,
+        kinds=kinds,
+        mode=mode,
+        include_state=include_state,
+        include_superseded=include_superseded,
+        include_untrusted=include_untrusted,
+        budget_tokens=budget_tokens,
+        limit=limit,
+        vector_index=vector_index,
+        reranker=reranker,
+        sig=sig,
+        t0=t0,
+        now_dt=datetime.now(timezone.utc),
+        has_fast_vi=vector_index is not None and hasattr(vector_index, "search_fast"),
+        has_centered_vi=vector_index is not None and hasattr(vector_index, "search_centered_fast"),
+    )
     tainted_cached: bool | None = None
 
-    q_months, q_seasons, q_years = (
-        extract_query_time_targets(raw_q_joined)
-        if mode != "grep"
-        else (set(), set(), set())
-    )
-    q_exact_dates = extract_exact_dates(raw_q_joined) if mode != "grep" else []
-    has_time_target = bool(q_months or q_seasons or q_years or q_exact_dates)
-    is_temporal_qa = is_temporal_query(raw_q_joined, has_time_target)
-    is_when_event_q = bool(
-        not has_time_target
-        and mode != "grep"
-        and _WHEN_EVENT_Q_RE.search(raw_q_joined)
-    )
-    q_first_person_user = bool(
-        _FIRST_PERSON_RE.search(raw_q_joined)
-        and not _ASSISTANT_REF_RE.search(raw_q_joined)
-    )
-    q_has_neg_cue = bool(
-        mode != "grep"
-        and (_QUERY_NEG_EXPLICIT_RE.search(raw_q_joined) or _QUERY_NEG_IMPLICIT_RE.search(raw_q_joined))
-    )
-    is_broad_multiday_q = bool(_BROAD_MULTI_DAY_Q_RE.search(raw_q_joined))
-    is_multi_ev_q = bool(_MULTI_EVIDENCE_Q_RE.search(raw_q_joined))
-
-    ro = db.open_ro()
+    c.ro = db.open_ro()
     try:
-        scopes, public_repo_locked = resolve_allowed_scopes(
-            ro,
-            principal,
-            scope,
-            include_global_for_private=False,
-            allow_all_when_none=True,
-        )
-        if not scopes:
-            return {
-                "abstained": True,
-                "channels_used": [],
-                "tainted_session": is_tainted_conn(ro, principal),
-                "state": [],
-                "hits": [],
-                "shadowed_superseded": [],
-                "conflicts": [],
-                "truncated": False,
-                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
-            }
-
-        cache_ver: tuple[int, int, int, int, int] | None = None
-        if has_fast_vi:
-            assert vector_index is not None
-            cache_ver = vector_index.sync_and_get_version(ro)
-
-        multi_priv = _has_multiple_private_scopes(ro, vector_index, cache_ver)
-
-        # 1. Inline L0 State (relevance-ranked lexical + semantic over key/value/asserting-event; NEVER scope-name match!)
-        state_out: list[dict[str, Any]] = []
-        conflicts_out: list[dict[str, Any]] = []
-        state_budget = int(budget_tokens * 0.30)
-        state_tokens = 0
-        if include_state:
-            ph = ",".join("?" for _ in scopes)
-            frows = ro.execute(
-                f"""
-                SELECT f.scope, f.key, f.value_json, f.asserted_seq, f.trust_rank, f.status,
-                       f.contender_seq, f.pinned, f.updated_ts,
-                       coalesce(e.parent_seq, f.asserted_seq) AS group_seq,
-                       coalesce(pe.subject, e.subject, '') AS ev_subject,
-                       coalesce(pe.body, e.body, '') AS ev_body
-                FROM facts f
-                LEFT JOIN events e ON e.seq = f.asserted_seq AND e.redacted_at IS NULL
-                LEFT JOIN events pe ON pe.seq = e.parent_seq AND pe.redacted_at IS NULL
-                WHERE f.scope IN ({ph}) AND f.deleted_at_ts IS NULL
-                """,
-                scopes,
-            ).fetchall()
-
-            # Semantic scoring over active facts via in-RAM VectorIndex (cached, <0.1ms steady-state)
-            fact_sem_scores: dict[tuple[str, str], float] = {}
-            fact_min_cos = 0.61
-            if vector_index is not None and frows and mode != "grep":
-                fact_min_cos = float(getattr(vector_index.embedder, "min_cosine", 0.30)) + 0.03
-                fact_inputs = [
-                    (
-                        str(r["scope"]),
-                        str(r["key"]),
-                        str(r["value_json"]),
-                        f"{r['ev_subject']} {r['ev_body']}",
-                    )
-                    for r in frows
-                ]
-                for q in queries:
-                    q_scores = vector_index.score_facts(q, fact_inputs)
-                    for fk_pair, sc_val in q_scores.items():
-                        if sc_val > fact_sem_scores.get(fk_pair, -1.0):
-                            fact_sem_scores[fk_pair] = sc_val
-
-            # Down-weight multi-scope standardized baseline facts so scope-unique facts stay sharp (fail-closed!)
-            local_shared_fact_kv: set[tuple[str, str]] = set()
-            if not public_repo_locked and multi_priv and len(frows) > 8:
-                if has_fast_vi and cache_ver is not None:
-                    assert vector_index is not None
-                    local_shared_fact_kv = vector_index.get_shared_fact_kv_cached(ro, cache_ver)
-                else:
-                    local_shared_fact_kv = {
-                        (str(r["key"]), str(r["value_json"]))
-                        for r in ro.execute(
-                            """
-                            SELECT f.key, f.value_json
-                            FROM facts f
-                            JOIN scopes s ON s.scope = f.scope
-                            WHERE s.visibility = 'private' AND f.deleted_at_ts IS NULL
-                            GROUP BY f.key, f.value_json HAVING COUNT(DISTINCT f.scope) >= 2
-                            """
-                        ).fetchall()
-                    }
-
-            raw_fact_rel: list[tuple[sqlite3.Row, float, int, int]] = []
-            max_rel_by_seq: dict[int, float] = {}
-            for r in frows:
-                fk_pair = (str(r["scope"]), str(r["key"]))
-                # Match against key, value, and asserting event text (NOT scope name, avoiding routine-fact floods!)
-                key_readable = str(r["key"]).replace(".", " ").replace("_", " ").replace("-", " ")
-                fact_text = f"{key_readable} {r['key']} {r['value_json']} {r['ev_subject']} {r['ev_body']}".lower()
-                lex_cov = _best_token_coverage(fact_text, per_query_tokens) if per_query_tokens else 0.0
-                sem_cos = fact_sem_scores.get(fk_pair, 0.0)
-                sem_bonus = max(0.0, sem_cos - fact_min_cos) * 2.8 if sem_cos >= fact_min_cos else 0.0
-                rel_score = lex_cov + sem_bonus
-                if (str(r["key"]), str(r["value_json"])) in local_shared_fact_kv:
-                    rel_score *= 0.60
-                is_contested = 1 if r["status"] == "contested" else 0
-                is_pinned = 1 if bool(r["pinned"]) else 0
-                gseq = int(r["group_seq"])
-                if rel_score > max_rel_by_seq.get(gseq, 0.0):
-                    max_rel_by_seq[gseq] = rel_score
-                raw_fact_rel.append((r, rel_score, is_contested, is_pinned))
-
-            scored_facts: list[tuple[tuple[int, float, int, int, int], sqlite3.Row]] = []
-            for r, rel_score, is_contested, is_pinned in raw_fact_rel:
-                # Sibling-assertion cohesion: facts asserted in the same parent decision stay grouped when one matches
-                sib_rel = max_rel_by_seq.get(int(r["group_seq"]), 0.0)
-                eff_rel = max(rel_score, sib_rel * 0.80 if sib_rel >= 0.20 else 0.0)
-                if not (is_contested or eff_rel >= 0.20 or (is_pinned and (eff_rel >= 0.08 or len(frows) <= 10))):
-                    continue
-                scored_facts.append(
-                    ((is_contested, round(eff_rel, 4), is_pinned, int(r["trust_rank"]), int(r["asserted_seq"])), r)
-                )
-
-            scored_facts.sort(key=lambda x: x[0], reverse=True)
-            for f_idx, (_, r) in enumerate(scored_facts):
-                if len(state_out) >= 6 and r["status"] != "contested":
-                    break
-                if r["status"] == "contested":
-                    seqs_c = [int(r["asserted_seq"])]
-                    if r["contender_seq"] is not None:
-                        seqs_c.append(int(r["contender_seq"]))
-                    conflicts_out.append({"key": f"{r['scope']}/{r['key']}", "seqs": seqs_c})
-                if f_idx < 5:
-                    if has_fast_vi and cache_ver is not None:
-                        assert vector_index is not None
-                        newer_seqs = vector_index.get_newer_related_cached(
-                            ro, cache_ver, str(r["scope"]), str(r["key"]), int(r["asserted_seq"])
-                        )
-                    else:
-                        newer_seqs = find_newer_related_seqs(
-                            ro, str(r["scope"]), str(r["key"]), int(r["asserted_seq"])
-                        )
-                else:
-                    newer_seqs = []
-                entry: dict[str, Any] = {
-                    "scope": str(r["scope"]),
-                    "key": str(r["key"]),
-                    "value": json.loads(r["value_json"]),
-                    "asserted_seq": int(r["asserted_seq"]),
-                    "trust": RANK_TO_TRUST[int(r["trust_rank"])],
-                    "age": format_age(str(r["updated_ts"]), now_dt),
-                }
-                if str(r["status"]) != "active":
-                    entry["status"] = str(r["status"])
-                if bool(r["pinned"]):
-                    entry["pinned"] = True
-                if newer_seqs:
-                    entry["newer_related_seqs"] = newer_seqs
-                if r["contender_seq"] is not None:
-                    entry["contender_seq"] = int(r["contender_seq"])
-                tok = approx_tokens(entry)
-                if state_tokens + tok > state_budget and state_out:
-                    break
-                state_tokens += tok
-                state_out.append(entry)
-
-        # 2. Candidate generation across channels
-        where_sql, where_params = _build_filter_sql(scopes, kinds, since_iso, until_iso, include_untrusted)
-        rrf_scores: dict[int, float] = {}
-        bm25_scores: dict[int, float] = {}
-        porter_and_seqs: set[int] = set()
-        exact_hit_seqs: set[int] = set()
-        max_cos: float | None = None
-        max_z: float | None = None
-        best_dist_stats: dict[str, float] = {"med": 0.0, "std": 0.05, "p90": 0.0, "n": 0}
-        all_content_tokens: list[str] = []
-
-        def _add_ranked(seq_list: list[int], channel_name: str, weight: float = 1.0, start_rank: int = 1) -> None:
-            if seq_list and channel_name not in channels_used:
-                channels_used.append(channel_name)
-            for rank_idx, seq in enumerate(seq_list, start=start_rank):
-                rrf_scores[seq] = rrf_scores.get(seq, 0.0) + weight / (RRF_K + rank_idx)
-
-        # Fallback allowed_seqs only if a custom/mock vector_index lacks search_fast()
-        vec_allowed_seqs: set[int] | None = None
-        if vector_index is not None and mode != "grep" and not has_fast_vi:
-            vrows = ro.execute(
-                f"SELECT e.seq FROM events e WHERE {where_sql}",
-                where_params,
-            ).fetchall()
-            vec_allowed_seqs = {int(r["seq"]) for r in vrows}
-
-        best_spans: dict[int, tuple[int, int]] = {}
-        best_cos_by_seq: dict[int, float] = {}
-        best_z_by_seq: dict[int, float] = {}
-        qvecs_list: list[Any] = []
-        center_bundle: tuple | None = None
-
-        for qi, q in enumerate(queries):
-            toks = query_toks_list[qi]
-            for t in toks["content_tokens"]:
-                if t not in all_content_tokens:
-                    all_content_tokens.append(t)
-
-            if mode == "grep":
-                g_hits, g_exact = _channel_grep(ro, toks, where_sql, where_params)
-                _add_ranked(g_hits, "grep")
-                exact_hit_seqs.update(g_exact)
-                continue
-
-            p_and, p_or, p_bm25, q_had_and_match = _channel_porter_with_bm25(ro, toks, where_sql, where_params)
-            porter_and_seqs.update(p_and)
-            for s, bn in p_bm25.items():
-                if bn > bm25_scores.get(s, 0.0):
-                    bm25_scores[s] = bn
-            if p_and:
-                _add_ranked(p_and, "porter_fts", weight=1.0, start_rank=1)
-            if p_or:
-                or_w = 1.0 if q_had_and_match else PORTER_OR_RRF_WEIGHT
-                _add_ranked(p_or, "porter_fts", weight=or_w, start_rank=len(p_and) + 1)
-
-            p_total = len(p_and) + len(p_or)
-            run_trigram = bool(toks["identifiers"] or toks["phrases"] or p_total < 5)
-            t_hits: list[int] = []
-            if run_trigram and toks["trigram_terms"]:
-                t_hits, had_tri_and = _channel_trigram(
-                    ro,
-                    toks,
-                    where_sql,
-                    where_params,
-                    min_plain_len=TRIGRAM_MIN_PLAIN_LEN,
-                    filter_or_noise=not q_had_and_match,
-                )
-                tri_w = TRIGRAM_RRF_WEIGHT if (had_tri_and or q_had_and_match) else TRIGRAM_OR_RRF_WEIGHT
-                _add_ranked(t_hits, "trigram_fts", weight=tri_w)
-
-            run_grep = mode == "auto" and (
-                toks["has_glob"]
-                or bool(toks["phrases"])
-                or bool(toks["identifiers"])
-                or (p_total + len(t_hits) < 5)
-            )
-            if run_grep:
-                g_hits, g_exact = _channel_grep(ro, toks, where_sql, where_params)
-                _add_ranked(g_hits, "grep", weight=TRIGRAM_RRF_WEIGHT)
-                exact_hit_seqs.update(g_exact)
-
-            if vector_index is not None:
-                if has_centered_vi:
-                    vec_hits, dstats, qv, _, cb = vector_index.search_centered_fast(
-                        q,
-                        scopes=scopes,
-                        kinds=kinds,
-                        since_iso=since_iso,
-                        until_iso=until_iso,
-                        include_untrusted=include_untrusted,
-                        top_k=VEC_TOP_K,
-                        cache_ver=cache_ver,
-                        alpha=CENTER_ALPHA,
-                        min_n=CENTER_MIN_N,
-                    )
-                    qvecs_list.append(qv)
-                    if cb is not None:
-                        center_bundle = cb
-                elif has_fast_vi:
-                    vec_hits, dstats, qv = vector_index.search_fast(
-                        q,
-                        scopes=scopes,
-                        kinds=kinds,
-                        since_iso=since_iso,
-                        until_iso=until_iso,
-                        include_untrusted=include_untrusted,
-                        top_k=VEC_TOP_K,
-                    )
-                    qvecs_list.append(qv)
-                elif vec_allowed_seqs:
-                    vec_hits = vector_index.search_with_spans(q, allowed_seqs=vec_allowed_seqs, top_k=VEC_TOP_K)
-                    if vec_hits:
-                        import numpy as np
-
-                        cos_vals = [v[1] for v in vec_hits]
-                        dstats = {
-                            "med": float(np.median(cos_vals)),
-                            "std": max(float(np.std(cos_vals)), 0.03),
-                            "p90": float(np.percentile(cos_vals, 90)),
-                            "n": len(cos_vals),
-                        }
-                    else:
-                        dstats = {"med": 0.0, "std": 0.05, "p90": 0.0, "n": 0}
-                else:
-                    vec_hits = []
-                    dstats = {"med": 0.0, "std": 0.05, "p90": 0.0, "n": 0}
-
-                if vec_hits:
-                    top_c = float(dstats.get("max_raw", vec_hits[0][1]))
-                    max_cos = top_c if max_cos is None else max(max_cos, top_c)
-                    top_z = (top_c - dstats["med"]) / dstats["std"]
-                    if max_z is None or top_z > max_z:
-                        max_z = top_z
-                        best_dist_stats = dstats
-                    min_cos = float(getattr(vector_index.embedder, "min_cosine", 0.30))
-                    filtered_v: list[int] = []
-                    for rank_v, (seq, cos, cs, ce) in enumerate(vec_hits):
-                        z_val = (cos - dstats["med"]) / dstats["std"]
-                        if cos >= min_cos or z_val >= VEC_ENTRY_MIN_Z or rank_v < VEC_ENTRY_TOP_N:
-                            filtered_v.append(seq)
-                            if cos > best_cos_by_seq.get(seq, -1.0):
-                                best_cos_by_seq[seq] = cos
-                                if ce > cs:
-                                    best_spans[seq] = (cs, ce)
-                            if z_val > best_z_by_seq.get(seq, -99.0):
-                                best_z_by_seq[seq] = z_val
-                    v_rrf_w = VEC_RRF_WEIGHT + (VEC_RRF_BOOST_NO_AND if not q_had_and_match else 0.0)
-                    _add_ranked(filtered_v, "int8_vec", weight=v_rrf_w)
-
-        min_cos_floor = (
-            float(getattr(vector_index.embedder, "min_cosine", 0.30))
-            if vector_index is not None
-            else 0.30
-        )
-
-        def _make_abstained_return(idf_for_cross: dict[str, float], shadowed: list[dict[str, int]]) -> dict[str, Any]:
-            cr_rel: list[dict[str, Any]] = []
-            cr_st: list[dict[str, Any]] = []
-            if (
-                scope is not None
-                and not public_repo_locked
-                and multi_priv
-                and cursor_key is None
-                and mode != "grep"
-            ):
-                cr_rel, cr_st = _compute_cross_scope(
-                    ro,
-                    queries=queries,
-                    query_toks_list=query_toks_list,
-                    per_query_tokens=per_query_tokens,
-                    all_content_tokens=all_content_tokens,
-                    idf_map=idf_for_cross,
-                    scopes=scopes,
-                    state_out=state_out,
-                    since_iso=since_iso,
-                    until_iso=until_iso,
-                    include_state=include_state,
-                    vector_index=vector_index,
-                    has_fast_vi=has_fast_vi,
-                    cache_ver=cache_ver,
-                    min_cos_floor=min_cos_floor,
-                    now_dt=now_dt,
-                    strict_abstain_guard=True,
-                )
-            ret: dict[str, Any] = {
-                "abstained": True,
-                "channels_used": channels_used,
-                "tainted_session": is_tainted_conn(ro, principal),
-                "state": state_out,
-                "hits": [],
-                "shadowed_superseded": shadowed,
-                "conflicts": conflicts_out,
-                "truncated": False,
-                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
-            }
-            if cr_rel:
-                ret["cross_scope_related"] = cr_rel
-            if cr_st:
-                ret["cross_scope_state"] = cr_st
-            return ret
-
-        if not rrf_scores:
-            return _make_abstained_return({}, [])
-
-        # 3. Revision-Chain Promotion (Channel D)
-        shadowed_superseded: list[dict[str, int]] = []
-        cand_seqs = list(rrf_scores.keys())
-        ph_c = ",".join("?" for _ in cand_seqs)
-        sup_rows = ro.execute(
-            f"SELECT old_seq, latest_seq FROM event_supersessions WHERE old_seq IN ({ph_c})",
-            cand_seqs,
-        ).fetchall()
-        sup_map = {int(r["old_seq"]): int(r["latest_seq"]) for r in sup_rows}
-
-        if sup_map and not include_superseded:
-            # Verify latest_seq passes scope/trust/redacted filters before promoting
-            latest_ids = sorted(set(sup_map.values()))
-            ph_l = ",".join("?" for _ in latest_ids)
-            valid_latest = {
-                int(r["seq"])
-                for r in ro.execute(
-                    f"SELECT e.seq FROM events e WHERE e.seq IN ({ph_l}) AND {where_sql}",
-                    [*latest_ids, *where_params],
-                ).fetchall()
-            }
-            for old_s, lat_s in sup_map.items():
-                if lat_s in valid_latest:
-                    old_score = rrf_scores.pop(old_s, 0.0)
-                    rrf_scores[lat_s] = max(rrf_scores.get(lat_s, 0.0), old_score)
-                    if old_s in bm25_scores:
-                        bm25_scores[lat_s] = max(bm25_scores.get(lat_s, 0.0), bm25_scores.pop(old_s))
-                    if old_s in porter_and_seqs:
-                        porter_and_seqs.add(lat_s)
-                    if old_s in best_cos_by_seq:
-                        best_cos_by_seq[lat_s] = max(best_cos_by_seq.get(lat_s, -1.0), best_cos_by_seq[old_s])
-                    if old_s in best_z_by_seq:
-                        best_z_by_seq[lat_s] = max(best_z_by_seq.get(lat_s, -99.0), best_z_by_seq[old_s])
-                    shadowed_superseded.append({"old_seq": old_s, "latest_seq": lat_s})
-                    if old_s in exact_hit_seqs:
-                        exact_hit_seqs.add(lat_s)
-                    if "revision_promotion" not in channels_used:
-                        channels_used.append("revision_promotion")
-
-        # 4. Fetch full candidate metadata (re-enforcing where_sql fail-closed against concurrent redaction/purge)
-        final_cands = list(rrf_scores.keys())
-        ph_f = ",".join("?" for _ in final_cands)
-        ev_rows = ro.execute(
-            f"""
-            SELECT e.seq, e.ts, e.scope, e.client_id, e.session_id, e.trust, e.kind,
-                   e.subject, e.tags, e.source_uri, e.source_mtime_ms, e.supersedes_seq,
-                   e.body, e.body_sha256
-            FROM events e
-            WHERE e.seq IN ({ph_f}) AND {where_sql}
-            """,
-            [*final_cands, *where_params],
-        ).fetchall()
-        if not ev_rows:
-            return _make_abstained_return({}, shadowed_superseded)
-
-        # Fetch root supersession text for promoted/amended candidates so coverage scoring sees original topic too
-        promoted_latest = [int(r["seq"]) for r in ev_rows if r["supersedes_seq"] is not None]
-        sup_text_hint: dict[int, str] = {}
-        if promoted_latest:
-            ph_st = ",".join("?" for _ in promoted_latest)
-            st_rows = ro.execute(
-                f"""
-                SELECT s.latest_seq, e.subject, e.body
-                FROM event_supersessions s
-                JOIN events e ON e.seq = s.old_seq
-                WHERE s.latest_seq IN ({ph_st}) AND e.redacted_at IS NULL AND e.trust IN ('agent', 'user')
-                ORDER BY s.latest_seq ASC, e.seq ASC
-                """,
-                promoted_latest,
-            ).fetchall()
-            for sr in st_rows:
-                ls = int(sr["latest_seq"])
-                if ls not in sup_text_hint:
-                    sup_text_hint[ls] = f"{sr['subject'] or ''} {str(sr['body'])[:300]}"
-
-        # Pre-compute candidate-pool focus texts + IDF weights so rare discriminating query terms outweigh boilerplate
-        cand_focus_texts: dict[int, str] = {}
-        stem_pool_counts: Counter[str] = Counter()
-        pool_has_role_tags = False
-        for r in ev_rows:
-            seq = int(r["seq"])
-            body_str = str(r["body"])
-            if not pool_has_role_tags and ("[user]" in body_str or "[assistant]" in body_str):
-                pool_has_role_tags = True
-            fspan = best_spans.get(seq)
-            focus_body = body_str[fspan[0] : fspan[1]] if (fspan and fspan[1] > fspan[0]) else body_str[:1200]
-            cand_focus_texts[seq] = f"{r['subject'] or ''} {r['tags'] or ''} {focus_body} {sup_text_hint.get(seq, '')}".lower()
-            st = _subject_stem(r["subject"])
-            if st:
-                stem_pool_counts[st] += 1
-
-        n_pool = len(ev_rows)
-        idf_map: dict[str, float] = {}
-        if all_content_tokens and n_pool > 0:
-            all_texts = list(cand_focus_texts.values())
-            for tok in all_content_tokens:
-                stem_tok = tok[: max(4, len(tok) - 2)] if len(tok) >= 5 else tok
-                df = sum(1 for txt in all_texts if (tok in txt or (len(tok) >= 5 and stem_tok in txt)))
-                idf_map[tok] = math.log(1.0 + (n_pool + 1.0) / (df + 1.0))
-
-        # Vector neighborhood density + exact raw cosine backfill for FTS candidates outside VEC_TOP_K
-        cand_vecs: dict[int, Any] = {}
-        vec_cluster_size: dict[int, int] = {}
-        vec_cluster_size_strict: dict[int, int] = {}
-        if vector_index is not None and ev_rows:
-            pre_order = sorted(
-                ev_rows,
-                key=lambda r: -(
-                    best_cos_by_seq.get(int(r["seq"]), 0.0)
-                    + bm25_scores.get(int(r["seq"]), 0.0)
-                    + rrf_scores.get(int(r["seq"]), 0.0)
-                ),
-            )[:140]
-            pre_seqs = [int(r["seq"]) for r in pre_order]
-            cand_vecs = vector_index.get_unit_vectors(pre_seqs, best_spans=best_spans)
-            if qvecs_list:
-                missing_cos_seqs = [int(r["seq"]) for r in ev_rows if int(r["seq"]) not in best_cos_by_seq]
-                if missing_cos_seqs:
-                    extra_vecs = vector_index.get_unit_vectors([s for s in missing_cos_seqs if s not in cand_vecs])
-                    if extra_vecs:
-                        cand_vecs.update(extra_vecs)
-                    for ms in missing_cos_seqs:
-                        vm = cand_vecs.get(ms)
-                        if vm is not None:
-                            mc = max(float(qv @ vm) for qv in qvecs_list)
-                            best_cos_by_seq[ms] = mc
-                            if best_dist_stats["n"] >= 15:
-                                best_z_by_seq[ms] = (mc - best_dist_stats["med"]) / best_dist_stats["std"]
-            vec_seqs = [s for s in pre_seqs if s in cand_vecs]
-            if len(vec_seqs) >= 2:
-                import numpy as np
-
-                vmat = np.vstack([cand_vecs[s] for s in vec_seqs])
-                sim_mat = vmat @ vmat.T
-                counts = (sim_mat >= MMR_CLONE_COSINE).sum(axis=1)
-                for s, cnt in zip(vec_seqs, counts):
-                    vec_cluster_size[s] = int(cnt)
-                counts_hi = (sim_mat >= UNSTRUCTURED_DENSE_COSINE).sum(axis=1)
-                for s, cnt in zip(vec_seqs, counts_hi):
-                    vec_cluster_size_strict[s] = int(cnt)
-
-        # Identify multi-scope standardized boilerplate hashes (fail-closed: never across scopes when public_repo_locked)
-        shared_body_hashes: set[bytes] = set()
-        if not public_repo_locked and multi_priv:
-            if has_fast_vi and cache_ver is not None:
-                assert vector_index is not None
-                shared_body_hashes = vector_index.get_shared_body_hashes_cached(ro, cache_ver)
-            else:
-                shared_body_hashes = {
-                    bytes(r["body_sha256"])
-                    for r in ro.execute(
-                        """
-                        SELECT e.body_sha256
-                        FROM events e
-                        JOIN scopes s ON s.scope = e.scope
-                        WHERE s.visibility = 'private' AND e.redacted_at IS NULL
-                          AND e.kind IN ('doc', 'decision', 'note') AND e.trust IN ('agent', 'user')
-                        GROUP BY e.body_sha256 HAVING COUNT(DISTINCT e.scope) >= 2
-                        """
-                    ).fetchall()
-                }
-
-        # Lazy per-candidate temporal cache (zero full-table scan; memoized by DB version key on VectorIndex)
-        tcache: dict[int, TemporalEntry] | None = None
-        if has_time_target:
-            if vector_index is not None and cache_ver is not None:
-                prev_tc = getattr(vector_index, "_temporal_row_cache", None)
-                if prev_tc is not None and prev_tc[0] == cache_ver:
-                    tcache = prev_tc[1]
-                else:
-                    tcache = {}
-                    setattr(vector_index, "_temporal_row_cache", (cache_ver, tcache))
-            else:
-                tcache = {}
-            if "temporal_norm" not in channels_used:
-                channels_used.append("temporal_norm")
-
-        eff_cos_floor = (
-            min(min_cos_floor, best_dist_stats["med"] + 0.02)
-            if best_dist_stats["n"] >= 15
-            else min_cos_floor
-        )
-        scored_items: list[tuple[float, int, sqlite3.Row]] = []
-        dense_seqs: set[int] = set()
-        cand_cluster_size: dict[int, int] = {}
-        cand_is_neg: dict[int, bool] = {}
-        for r in ev_rows:
-            seq = int(r["seq"])
-            bstr = str(r["body"])
-            ts_str_r = str(r["ts"])
-            try:
-                dt = datetime.fromisoformat(ts_str_r.replace("Z", "+00:00"))
-                age_days = max(0.0, (now_dt - dt).total_seconds() / 86400.0)
-            except ValueError:
-                age_days = 365.0
-            recency_bonus = RECENCY_WEIGHT / (1.0 + age_days / 30.0)
-
-            # Magnitude-aware hybrid score: RRF + raw cosine margin + IDF coverage + BM25 + temporal + role + negation
-            cos_val = best_cos_by_seq.get(seq)
-            cos_bonus = (
-                COSINE_SCORE_WEIGHT * max(0.0, cos_val - eff_cos_floor)
-                if cos_val is not None
-                else 0.0
-            )
-            wcov = (
-                _best_weighted_coverage(cand_focus_texts[seq], per_query_tokens, idf_map)
-                if per_query_tokens
-                else 0.0
-            )
-            cov_bonus = COVERAGE_SCORE_WEIGHT * wcov
-
-            raw_bm = bm25_scores.get(seq, 0.0)
-            if raw_bm > 0.0 and seq not in porter_and_seqs:
-                raw_bm *= 0.35 + 0.65 * wcov
-            bm_bonus = BM25_RRF_BONUS * raw_bm
-
-            temp_bonus = 0.0
-            if has_time_target:
-                t_entry = parse_temporal_for_row(seq, ts_str_r, bstr, tcache)
-                tsc = score_temporal_entry(t_entry, q_months, q_seasons, q_years)
-                if tsc > 0.0:
-                    temp_bonus = TEMPORAL_SIDE_BOOST * tsc * (0.45 + 0.55 * max(0.0, cos_val or 0.5))
-                if q_exact_dates:
-                    d_sc = score_exact_day_match(
-                        ts_str_r,
-                        q_exact_dates,
-                        near_week_ratio=EXACT_DAY_NEAR_WEEK_RATIO,
-                        same_month_ratio=EXACT_DAY_SAME_MONTH_RATIO,
-                    )
-                    if d_sc > 0.0:
-                        temp_bonus += EXACT_DAY_TEMPORAL_BOOST * d_sc * (0.40 + 0.60 * max(0.0, cos_val or 0.5))
-            elif is_when_event_q and _BODY_TIME_CUE_RE.search(bstr):
-                temp_bonus = WHEN_TIME_CUE_BOOST * (0.40 + 0.60 * max(0.0, cos_val or 0.5))
-
-            user_role_bonus = (
-                USER_TURN_RANK_BOOST
-                if (q_first_person_user and pool_has_role_tags and "[user]" in bstr)
-                else 0.0
-            )
-
-            is_doc_neg = bool(_NEG_POLARITY_RE.search(bstr))
-            cand_is_neg[seq] = is_doc_neg
-            neg_bonus = NEG_ALIGN_BOOST if (q_has_neg_cue and is_doc_neg) else 0.0
-
-            kind_mult = KIND_AUTHORITY.get(str(r["kind"]), 1.0)
-            st = _subject_stem(r["subject"])
-            is_unstructured = (r["subject"] is None) and str(r["kind"]) in ("note", "episode")
-            if is_unstructured:
-                csize = vec_cluster_size_strict.get(seq, vec_cluster_size.get(seq, 1))
-                thresh = UNSTRUCTURED_DENSE_MIN_SIZE
-            else:
-                csize = max(vec_cluster_size.get(seq, 1), stem_pool_counts.get(st, 1) if st else 1)
-                thresh = CLUSTER_DENSITY_THRESHOLD
-            cand_cluster_size[seq] = csize
-            if csize >= thresh:
-                dense_seqs.add(seq)
-                spec_mult = 1.0 / (1.0 + 0.90 * math.log2(csize / 2.2))
-            else:
-                spec_mult = 1.0
-            if bytes(r["body_sha256"]) in shared_body_hashes:
-                spec_mult *= 0.55
-
-            base_score = (
-                rrf_scores.get(seq, 0.0)
-                + cos_bonus
-                + cov_bonus
-                + bm_bonus
-                + temp_bonus
-                + user_role_bonus
-                + neg_bonus
-            ) * kind_mult * spec_mult
-            total_score = round(base_score + recency_bonus, 8)
-            scored_items.append((total_score, seq, r))
-
-        scored_items.sort(key=lambda x: (-x[0], -x[1]))
-
-        # Opposite-polarity minimal-pair twin disambiguation on negation/exclusion queries
-        if q_has_neg_cue and mode != "grep" and len(scored_items) >= 2 and cand_vecs:
-            twin_w = min(12, len(scored_items))
-            twin_delta: dict[int, float] = {}
-            for i in range(twin_w):
-                _, sq_i, r_i = scored_items[i]
-                vi = cand_vecs.get(sq_i)
-                if vi is None:
-                    continue
-                for j in range(i + 1, twin_w):
-                    _, sq_j, r_j = scored_items[j]
-                    if str(r_i["scope"]) != str(r_j["scope"]):
-                        continue
-                    vj = cand_vecs.get(sq_j)
-                    if vj is None or float(vi @ vj) < NEG_TWIN_COSINE:
-                        continue
-                    if cand_is_neg.get(sq_i, False) != cand_is_neg.get(sq_j, False):
-                        neg_sq, pos_sq = (sq_i, sq_j) if cand_is_neg[sq_i] else (sq_j, sq_i)
-                        twin_delta[neg_sq] = max(twin_delta.get(neg_sq, 0.0), NEG_ALIGN_BOOST * 0.5)
-                        twin_delta[pos_sq] = min(twin_delta.get(pos_sq, 0.0), -NEG_TWIN_PENALTY)
-            if twin_delta:
-                scored_items = [(round(sc + twin_delta.get(sq, 0.0), 8), sq, rr) for sc, sq, rr in scored_items]
-                scored_items.sort(key=lambda x: (-x[0], -x[1]))
-
-        # Implicit-update resolution: promote cue-bearing newer updates ahead of older near-duplicate records
-        if mode != "grep" and len(scored_items) >= 2:
-            scored_items = _resolve_implicit_updates(
-                scored_items, cand_vecs, queries, center_bundle=center_bundle
-            )
-
-        # 5. Calibrated z-score abstention + missing-entity and compound-version guards
-        if not scored_items:
-            abstained = True
-        else:
-            top_seq = scored_items[0][1]
-            top_cos = best_cos_by_seq.get(top_seq, max_cos or 0.0)
-            best_cov = 0.0
-            for _, _, rr in scored_items[:3]:
-                cand_text = f"{rr['subject'] or ''} {rr['tags'] or ''} {rr['body']}"
-                best_cov = max(best_cov, _best_token_coverage(cand_text, per_query_tokens))
-            has_exact = bool(exact_hit_seqs & {s for _, s, _ in scored_items[:5]})
-            abs_cos_emb = (
-                float(getattr(vector_index.embedder, "abstention_cosine", ABSTENTION_COSINE_THRESHOLD))
-                if vector_index is not None
-                else ABSTENTION_COSINE_THRESHOLD
-            )
-            if best_dist_stats["n"] < 15:
-                sem_pass = (max_cos is not None) and (max_cos >= abs_cos_emb)
-            else:
-                best_top_cos = max(
-                    (best_cos_by_seq.get(s, 0.0) for _, s, _ in scored_items[:ABSTAIN_TOP_N]),
-                    default=max_cos or 0.0,
-                )
-                best_top_z = max(
-                    (best_z_by_seq.get(s, -99.0) for _, s, _ in scored_items[:ABSTAIN_TOP_N]),
-                    default=max_z or 0.0,
-                )
-                sem_pass = (
-                    (best_top_cos >= ABSTAIN_MIN_COS and best_top_z >= ABSTAIN_MIN_Z)
-                    or (best_top_cos >= abs_cos_emb + ABSTAIN_ABS_COS_MARGIN)
-                )
-            abstained = (not has_exact) and (best_cov < ABSTENTION_TOKEN_COVERAGE) and (not sem_pass)
-
-            if not abstained and mode != "grep" and not has_exact and top_cos < ENTITY_GUARD_COS_OVERRIDE:
-                # Evaluate each sub-query independently to preserve start-of-string boundaries and avoid
-                # one unanswerable sub-query wiping out valid hits from sibling sub-queries in a batched call.
-                all_subqueries_missing = True
-                any_subquery_had_ents = False
-                for q_ent in queries:
-                    if _RECOMMEND_QUERY_RE.search(q_ent):
-                        all_subqueries_missing = False
-                        break
-                    ents = _extract_distinctive_entities(q_ent)
-                    if not ents:
-                        all_subqueries_missing = False
-                        break
-                    any_subquery_had_ents = True
-                    missing, checked_n = _check_missing_entities_in_scope(ro, ents, where_sql, where_params)
-                    if checked_n == 0 or len(missing) < checked_n:
-                        all_subqueries_missing = False
-                        break
-                if any_subquery_had_ents and all_subqueries_missing:
-                    abstained = True
-
-            if not abstained and mode != "grep" and not has_exact:
-                top_rows_3 = [rr for _, _, rr in scored_items[:3]]
-                all_ver_missing = True
-                any_had_ver = False
-                for q_ent in queries:
-                    if _RECOMMEND_QUERY_RE.search(q_ent):
-                        all_ver_missing = False
-                        break
-                    comps, stands = _extract_version_constraints(q_ent)
-                    if not comps and not stands:
-                        all_ver_missing = False
-                        break
-                    any_had_ver = True
-                    if not _check_compound_version_missing(ro, q_ent, top_rows_3, where_sql, where_params, kinds):
-                        all_ver_missing = False
-                        break
-                if any_had_ver and all_ver_missing:
-                    abstained = True
-
-        if abstained:
-            return _make_abstained_return(idf_map, shadowed_superseded)
-
-        # 5a. Post-abstention top-1 PRF sweet-spot bonus (slots #2..#5 only, polarity-guarded, short episodic corpora)
-        if mode != "grep" and len(scored_items) >= 3 and cand_vecs and best_dist_stats["n"] >= CENTER_MIN_N:
-            top1_sc, top1_sq, top1_row = scored_items[0]
-            top1_body_str = str(top1_row["body"])
-            is_short_ep = (
-                top1_row["subject"] is None
-                and str(top1_row["kind"]) in ("note", "episode")
-                and len(top1_body_str) <= EPISODIC_ADJ_MAX_NOTE_CHARS
-                and "[user]" not in top1_body_str
-                and not _UPDATE_CUE_RE.search(top1_body_str)
-            )
-            if is_short_ep:
-                top1_neg = bool(_NEG_POLARITY_RE.search(top1_body_str))
-                if center_bundle is not None:
-                    import numpy as np
-
-                    raw_sub_p, inv_cn_p, mu_p, _, _, seq_to_first, _, _, _ = center_bundle
-                    li1 = seq_to_first.get(top1_sq)
-                    if li1 is not None:
-                        vc1 = ((raw_sub_p[li1] - CENTER_ALPHA * mu_p) * inv_cn_p[li1]).astype(np.float32)
-                        mu_dot_vc1 = CENTER_ALPHA * float(mu_p @ vc1)
-                        prf_updated = [scored_items[0]]
-                        for sc_i, sq_i, rr_i in scored_items[1:]:
-                            lii = seq_to_first.get(sq_i)
-                            if (
-                                lii is not None
-                                and str(rr_i["scope"]) == str(top1_row["scope"])
-                                and bool(_NEG_POLARITY_RE.search(str(rr_i["body"]))) == top1_neg
-                            ):
-                                psim_c = (float(raw_sub_p[lii] @ vc1) - mu_dot_vc1) * float(inv_cn_p[lii])
-                                if CENTERED_PRF_MIN_SIM <= psim_c < CENTERED_PRF_MAX_SIM:
-                                    bonus_p = CENTERED_PRF_ALPHA * (psim_c - CENTERED_PRF_MIN_SIM)
-                                    prf_updated.append((round(min(top1_sc - 1e-4, sc_i + bonus_p), 8), sq_i, rr_i))
-                                    continue
-                            prf_updated.append((sc_i, sq_i, rr_i))
-                        prf_updated.sort(key=lambda x: (-x[0], -x[1]))
-                        scored_items = prf_updated
-                else:
-                    v_top1 = cand_vecs.get(top1_sq)
-                    if v_top1 is not None:
-                        prf_updated = [scored_items[0]]
-                        for sc_i, sq_i, rr_i in scored_items[1:]:
-                            vi = cand_vecs.get(sq_i)
-                            if (
-                                vi is not None
-                                and str(rr_i["scope"]) == str(top1_row["scope"])
-                                and bool(_NEG_POLARITY_RE.search(str(rr_i["body"]))) == top1_neg
-                            ):
-                                psim = float(vi @ v_top1)
-                                if RAW_PRF_MIN_SIM <= psim < RAW_PRF_MAX_SIM:
-                                    bonus_prf = CENTERED_PRF_ALPHA * (psim - 0.55)
-                                    prf_updated.append((round(min(top1_sc - 1e-4, sc_i + bonus_prf), 8), sq_i, rr_i))
-                                    continue
-                            prf_updated.append((sc_i, sq_i, rr_i))
-                        prf_updated.sort(key=lambda x: (-x[0], -x[1]))
-                        scored_items = prf_updated
-
-        # 5b. Post-abstention episodic/turn continuity propagation (seq+-1, never overrides rank #1)
-        if mode != "grep" and scored_items:
-            top1_score = scored_items[0][0]
-            scored_map = {sq: (sc, rr) for sc, sq, rr in scored_items}
-            anchors = scored_items[:EPISODIC_ADJ_ANCHORS]
-            needed_seqs: set[int] = set()
-            anchor_pairs: list[tuple[int, int, float, sqlite3.Row, int]] = []
-            for a_idx, (a_sc, a_seq, a_row) in enumerate(anchors):
-                a_kind = str(a_row["kind"])
-                a_body_str = str(a_row["body"])
-                if a_kind == "turn":
-                    pass
-                elif (
-                    a_kind in ("note", "episode")
-                    and a_row["subject"] is None
-                    and len(a_body_str) <= EPISODIC_ADJ_MAX_NOTE_CHARS
-                    and "[user]" not in a_body_str
-                ):
-                    pass
-                else:
-                    continue
-                for off in (-1, 1):
-                    n_seq = a_seq + off
-                    if n_seq <= 0:
-                        continue
-                    anchor_pairs.append((a_idx, a_seq, a_sc, a_row, n_seq))
-                    if n_seq not in scored_map:
-                        needed_seqs.add(n_seq)
-
-            fetched_nbrs: dict[int, sqlite3.Row] = {}
-            if needed_seqs:
-                n_list = sorted(needed_seqs)
-                ph_n = ",".join("?" for _ in n_list)
-                sup_filter = (
-                    ""
-                    if include_superseded
-                    else "AND NOT EXISTS (SELECT 1 FROM event_supersessions s WHERE s.old_seq = e.seq)"
-                )
-                for nr in ro.execute(
-                    f"""
-                    SELECT e.seq, e.ts, e.scope, e.client_id, e.session_id, e.trust, e.kind,
-                           e.subject, e.tags, e.source_uri, e.source_mtime_ms, e.supersedes_seq,
-                           e.body, e.body_sha256
-                    FROM events e
-                    WHERE e.seq IN ({ph_n}) AND {where_sql} {sup_filter}
-                    """,
-                    [*n_list, *where_params],
-                ).fetchall():
-                    fetched_nbrs[int(nr["seq"])] = nr
-
-            if vector_index is not None:
-                missing_v = [
-                    ns
-                    for _, _, _, _, ns in anchor_pairs
-                    if ns not in cand_vecs and (ns in scored_map or ns in fetched_nbrs)
-                ]
-                if missing_v:
-                    cand_vecs.update(vector_index.get_unit_vectors(sorted(set(missing_v))))
-
-            adj_boosts: dict[int, tuple[float, sqlite3.Row]] = {}
-            for _, a_seq, a_sc, a_row, n_seq in anchor_pairs:
-                n_row = scored_map[n_seq][1] if n_seq in scored_map else fetched_nbrs.get(n_seq)
-                if n_row is None:
-                    continue
-                if str(n_row["scope"]) != str(a_row["scope"]) or str(n_row["kind"]) != str(a_row["kind"]):
-                    continue
-                if TRUST_RANK.get(str(n_row["trust"]), 0) < TRUST_RANK.get(str(a_row["trust"]), 0):
-                    continue
-                a_body = str(a_row["body"])
-                n_body = str(n_row["body"])
-                if bool(_NEG_POLARITY_RE.search(a_body)) != bool(_NEG_POLARITY_RE.search(n_body)):
-                    continue
-
-                a_kind = str(a_row["kind"])
-                dt_diff = abs(_parse_ts_sec(str(a_row["ts"])) - _parse_ts_sec(str(n_row["ts"])))
-
-                if a_kind == "turn":
-                    if str(n_row["session_id"]) != str(a_row["session_id"]) or dt_diff > EPISODIC_ADJ_TURN_DT_SEC:
-                        continue
-                    coherence = 0.90
-                else:
-                    if len(n_body) > EPISODIC_ADJ_MAX_NOTE_CHARS or "[user]" in n_body:
-                        continue
-                    if str(a_row["ts"])[:10] != str(n_row["ts"])[:10]:
-                        continue
-                    va = cand_vecs.get(a_seq)
-                    vn = cand_vecs.get(n_seq)
-                    if va is None or vn is None:
-                        continue
-                    pair_sim = float(va @ vn)
-                    lead_a = _extract_lead_entity(a_body)
-                    lead_n = _extract_lead_entity(n_body)
-                    same_lead = bool(lead_a and lead_a == lead_n)
-                    if pair_sim < EPISODIC_ADJ_MIN_PAIR_SIM or pair_sim >= EPISODIC_ADJ_MAX_PAIR_SIM:
-                        continue
-                    if not same_lead and pair_sim < 0.68:
-                        continue
-                    q_cos = best_cos_by_seq.get(n_seq)
-                    if q_cos is None and qvecs_list:
-                        q_cos = max(float(qv @ vn) for qv in qvecs_list)
-                        best_cos_by_seq[n_seq] = q_cos
-                    if q_cos is not None and best_dist_stats["n"] >= 15:
-                        q_z = (q_cos - best_dist_stats["med"]) / best_dist_stats["std"]
-                        if q_z < EPISODIC_ADJ_MIN_Q_Z:
-                            continue
-                    coherence = min(1.0, pair_sim + (0.10 if same_lead else 0.0))
-
-                cur_n_sc = (
-                    scored_map[n_seq][0]
-                    if n_seq in scored_map
-                    else (COSINE_SCORE_WEIGHT * max(0.0, best_cos_by_seq.get(n_seq, 0.0) - eff_cos_floor))
-                    * KIND_AUTHORITY.get(a_kind, 1.0)
-                )
-                prop_sc = cur_n_sc + a_sc * EPISODIC_ADJ_ALPHA * coherence
-                cap_sc = min(top1_score - 1e-4, a_sc - 1e-5)
-                if prop_sc > cap_sc:
-                    prop_sc = cap_sc
-                if prop_sc > cur_n_sc:
-                    prev = adj_boosts.get(n_seq)
-                    if prev is None or prop_sc > prev[0]:
-                        adj_boosts[n_seq] = (round(prop_sc, 8), n_row)
-
-            if adj_boosts:
-                if "episodic_adj" not in channels_used:
-                    channels_used.append("episodic_adj")
-                new_scored: list[tuple[float, int, sqlite3.Row]] = []
-                seen_sq: set[int] = set()
-                for sc, sq, rr in scored_items:
-                    seen_sq.add(sq)
-                    if sq in adj_boosts and adj_boosts[sq][0] > sc:
-                        new_scored.append((adj_boosts[sq][0], sq, rr))
-                    else:
-                        new_scored.append((sc, sq, rr))
-                for n_sq, (n_sc, n_rr) in adj_boosts.items():
-                    if n_sq not in seen_sq:
-                        new_scored.append((n_sc, n_sq, n_rr))
-                        cand_focus_texts[n_sq] = f"{n_rr['subject'] or ''} {n_rr['tags'] or ''} {str(n_rr['body'])[:1200]}".lower()
-                new_scored.sort(key=lambda x: (-x[0], -x[1]))
-                scored_items = new_scored
-
-        # Role-tagged chat rank-1 continuation rescue (seq+1 in same minute & scope when rank-1 leads cleanly)
-        if pool_has_role_tags and mode != "grep" and len(scored_items) >= 2:
-            r0_sc, r0_sq, r0_row = scored_items[0]
-            r1_sc = scored_items[1][0]
-            if r0_row["subject"] is None and len(str(r0_row["body"])) >= 220 and (r0_sc - r1_sc) >= ROLE_ADJ1_MIN_MARGIN:
-                nxt_sq = r0_sq + 1
-                scored_map2 = {sq: (sc, rr) for sc, sq, rr in scored_items}
-                nxt_row = scored_map2[nxt_sq][1] if nxt_sq in scored_map2 else None
-                if nxt_row is None:
-                    sup_f2 = (
-                        ""
-                        if include_superseded
-                        else "AND NOT EXISTS (SELECT 1 FROM event_supersessions s WHERE s.old_seq = e.seq)"
-                    )
-                    nr = ro.execute(
-                        f"""
-                        SELECT e.seq, e.ts, e.scope, e.client_id, e.session_id, e.trust, e.kind,
-                               e.subject, e.tags, e.source_uri, e.source_mtime_ms, e.supersedes_seq,
-                               e.body, e.body_sha256
-                        FROM events e
-                        WHERE e.seq = ? AND {where_sql} {sup_f2}
-                        """,
-                        [nxt_sq, *where_params],
-                    ).fetchone()
-                    if nr is not None:
-                        nxt_row = nr
-                if (
-                    nxt_row is not None
-                    and str(nxt_row["scope"]) == str(r0_row["scope"])
-                    and str(nxt_row["ts"])[:16] == str(r0_row["ts"])[:16]
-                    and TRUST_RANK.get(str(nxt_row["trust"]), 0) >= TRUST_RANK.get(str(r0_row["trust"]), 0)
-                ):
-                    target_nxt = round(min(r0_sc - 1e-4, max(r1_sc + 1e-4, r0_sc * 0.82)), 8)
-                    if nxt_sq in scored_map2:
-                        scored_items = [
-                            (max(sc, target_nxt) if sq == nxt_sq else sc, sq, rr)
-                            for sc, sq, rr in scored_items
-                        ]
-                    else:
-                        scored_items.append((target_nxt, nxt_sq, nxt_row))
-                        cand_focus_texts[nxt_sq] = f"{nxt_row['subject'] or ''} {nxt_row['tags'] or ''} {str(nxt_row['body'])[:1200]}".lower()
-                    scored_items.sort(key=lambda x: (-x[0], -x[1]))
-
-        # 6. Deterministic diversity (dedupe + session/source/day/burst caps + vectorized MMR + submodular coverage + adaptive pruning)
-        seen_hashes: set[bytes] = set()
-        session_counts: dict[str, int] = {}
-        source_counts: dict[str, int] = {}
-        stem_counts: dict[str, int] = {}
-        day_counts: dict[tuple[str, str], int] = {}
-        burst_members: list[tuple[str, str, int, set[str]]] = []
-        eff_burst_cap = EPISODIC_BURST_CAP_MULTI if is_multi_ev_q else EPISODIC_BURST_CAP
-        eff_day_cap = BROAD_DAY_CAP if is_broad_multiday_q else 0
-        if eff_day_cap > 0:
-            distinct_pool_days = {str(r["ts"])[:10] for _, _, r in scored_items[:25]}
-            if len(distinct_pool_days) < 3:
-                eff_day_cap = 0
-
-        total_idf_all = sum(idf_map.get(t, 1.0) for t in all_content_tokens) or 1.0
-        primary_items: list[tuple[float, int, sqlite3.Row]] = []
-        deferred_clones: list[tuple[float, int, sqlite3.Row]] = []
-
-        sel_buf: Any = None
-        sel_n = 0
-        if cand_vecs:
-            import numpy as np
-
-            dim_v = next(iter(cand_vecs.values())).shape[0]
-            sel_buf = np.empty((min(len(scored_items), 256), dim_v), dtype=np.float32)
-
-        for score, seq, r in scored_items:
-            bhash = bytes(r["body_sha256"])
-            if bhash in seen_hashes:
-                continue
-            sid = str(r["session_id"])
-            kind_str = str(r["kind"])
-            if kind_str in ("turn", "tool") and session_counts.get(sid, 0) >= 2:
-                seen_hashes.add(bhash)
-                deferred_clones.append((score, seq, r))
-                continue
-            suri = r["source_uri"]
-            if suri and source_counts.get(str(suri), 0) >= 2:
-                seen_hashes.add(bhash)
-                deferred_clones.append((score, seq, r))
-                continue
-
-            bstr_d = str(r["body"])
-            is_short_unstr = (
-                r["subject"] is None
-                and kind_str in ("note", "episode")
-                and len(bstr_d) <= EPISODIC_ADJ_MAX_NOTE_CHARS
-                and "[user]" not in bstr_d
-            )
-            if eff_day_cap > 0 and is_short_unstr:
-                dk = (str(r["scope"]), str(r["ts"])[:10])
-                if day_counts.get(dk, 0) >= eff_day_cap:
-                    seen_hashes.add(bhash)
-                    deferred_clones.append((score, seq, r))
-                    continue
-
-            is_burst_overflow = False
-            cur_matched_toks: set[str] = set()
-            if r["subject"] is None and len(bstr_d) >= EPISODIC_BURST_MIN_LEN:
-                sc_str = str(r["scope"])
-                ts_str = str(r["ts"])[:16]
-                same_burst_members = [
-                    bm
-                    for bm in burst_members
-                    if bm[0] == sc_str and bm[1] == ts_str and abs(seq - bm[2]) <= EPISODIC_BURST_GAP
-                ]
-                if all_content_tokens:
-                    ftxt_c = cand_focus_texts.get(seq, "")
-                    for t in all_content_tokens:
-                        if t in ftxt_c or (len(t) >= 5 and t[: max(4, len(t) - 2)] in ftxt_c):
-                            cur_matched_toks.add(t)
-                if len(same_burst_members) >= eff_burst_cap:
-                    if len(same_burst_members) == eff_burst_cap and cur_matched_toks:
-                        burst_cov = set().union(*(bm[3] for bm in same_burst_members))
-                        new_idf = sum(idf_map.get(t, 1.0) for t in cur_matched_toks if t not in burst_cov)
-                        if (new_idf / total_idf_all) < EPISODIC_BURST_UNCOV_THRESH:
-                            is_burst_overflow = True
-                    else:
-                        is_burst_overflow = True
-
-            seen_hashes.add(bhash)
-            if is_burst_overflow:
-                deferred_clones.append((score, seq, r))
-                continue
-
-            session_counts[sid] = session_counts.get(sid, 0) + 1
-            if suri:
-                source_counts[str(suri)] = source_counts.get(str(suri), 0) + 1
-
-            # Dense homogeneous clusters keep 1 primary exemplar; smaller related sets keep 2
-            cap_for_item = 1 if seq in dense_seqs else MAX_PER_VECTOR_CLUSTER
-            stem = _subject_stem(r["subject"])
-            is_clone = bool(stem and stem_counts.get(stem, 0) >= cap_for_item)
-            v_cur = cand_vecs.get(seq)
-            if not is_clone and v_cur is not None and sel_buf is not None and sel_n > 0:
-                close_count = int(((sel_buf[:sel_n] @ v_cur) >= MMR_CLONE_COSINE).sum())
-                if close_count >= cap_for_item:
-                    is_clone = True
-
-            if is_clone:
-                deferred_clones.append((score, seq, r))
-            else:
-                if stem:
-                    stem_counts[stem] = stem_counts.get(stem, 0) + 1
-                if eff_day_cap > 0 and is_short_unstr:
-                    dk = (str(r["scope"]), str(r["ts"])[:10])
-                    day_counts[dk] = day_counts.get(dk, 0) + 1
-                if r["subject"] is None and len(bstr_d) >= EPISODIC_BURST_MIN_LEN:
-                    burst_members.append((str(r["scope"]), str(r["ts"])[:16], seq, cur_matched_toks))
-                if v_cur is not None and sel_buf is not None:
-                    if sel_n >= sel_buf.shape[0]:
-                        import numpy as np
-
-                        new_buf = np.empty((sel_buf.shape[0] * 2, sel_buf.shape[1]), dtype=np.float32)
-                        new_buf[:sel_n] = sel_buf
-                        sel_buf = new_buf
-                    sel_buf[sel_n] = v_cur
-                    sel_n += 1
-                primary_items.append((score, seq, r))
-
-        # Build ONE deterministic total ordering (full_primary + mono_clones) identical across Page 1 and Page 2+
-        # so keyset pagination never skips or duplicates items while Page 1 stays concise via prefix slicing.
-        if primary_items and mode != "grep":
-            bespoke_scores = [
-                sc
-                for sc, sq, rr in primary_items
-                if cand_cluster_size.get(sq, 1) < CLUSTER_DENSITY_THRESHOLD
-                and str(rr["kind"]) in ("doc", "decision", "note", "episode")
-            ]
-            top_bespoke_score = max(bespoke_scores) if bespoke_scores else None
-            filtered_primary: list[tuple[float, int, sqlite3.Row]] = []
-            for item in primary_items:
-                sc, sq, _ = item
-                csize_i = cand_cluster_size.get(sq, 1)
-                if (
-                    top_bespoke_score is not None
-                    and csize_i >= BULK_CLUSTER_THRESHOLD
-                    and sc < top_bespoke_score
-                ):
-                    deferred_clones.append(item)
-                    continue
-                filtered_primary.append(item)
-            if filtered_primary:
-                primary_items = filtered_primary
-
-        raw_score_by_seq = {sq: sc for sc, sq, _ in primary_items}
-        # Scale-aware top-1 dominance BEFORE submodular reordering (skipped on multi-evidence/broad queries)
-        p0_sc = primary_items[0][0] if len(primary_items) >= 2 else 0.0
-        p1_sc = primary_items[1][0] if len(primary_items) >= 2 else 0.0
-        pre_submod_dominant_top1 = (
-            len(primary_items) >= 2
-            and not (is_multi_ev_q or is_broad_multiday_q)
-            and (p0_sc - p1_sc) >= max(ADAPTIVE_DOM_TOP1_ABS, p0_sc * ADAPTIVE_DOM_TOP1_RATIO)
-        )
-
-        if primary_items and mode != "grep":
-            if SUBMODULAR_COV_BONUS > 0.0 and len(primary_items) > 2 and all_content_tokens:
-                pool = list(primary_items[:18])
-                rest = list(primary_items[18:])
-                chosen = [pool.pop(0)]
-                covered: set[str] = set()
-                c0_txt = cand_focus_texts.get(chosen[0][1], "")
-                for t in all_content_tokens:
-                    if t in c0_txt or (len(t) >= 5 and t[: max(4, len(t) - 2)] in c0_txt):
-                        covered.add(t)
-                total_idf = sum(idf_map.get(t, 1.0) for t in all_content_tokens) or 1.0
-                top_sc_sm = max(abs(chosen[0][0]), 1e-6)
-                scale_sm = SUBMODULAR_COV_BONUS * (top_sc_sm / 0.05) if top_sc_sm < 0.25 else SUBMODULAR_COV_BONUS
-                submod_k = max(ADAPTIVE_MAX_AUTO_HITS, 6)
-                while pool and len(chosen) < submod_k:
-                    best_i = 0
-                    best_val = -1e9
-                    for pi, (sc_p, sq_p, _) in enumerate(pool):
-                        txt_p = cand_focus_texts.get(sq_p, "")
-                        uncov_w = 0.0
-                        for t in all_content_tokens:
-                            if t not in covered and (t in txt_p or (len(t) >= 5 and t[: max(4, len(t) - 2)] in txt_p)):
-                                uncov_w += idf_map.get(t, 1.0)
-                        val = sc_p + scale_sm * (uncov_w / total_idf)
-                        if val > best_val:
-                            best_val = val
-                            best_i = pi
-                    pick = pool.pop(best_i)
-                    chosen.append(pick)
-                    pk_txt = cand_focus_texts.get(pick[1], "")
-                    for t in all_content_tokens:
-                        if t in pk_txt or (len(t) >= 5 and t[: max(4, len(t) - 2)] in pk_txt):
-                            covered.add(t)
-                primary_items = chosen + pool + rest
-
-        # Enforce strictly monotonic descending (score, seq) keys across full_primary AND rescaled deferred clones
-        full_primary: list[tuple[float, int, sqlite3.Row]] = []
-        prev_sc: float | None = None
-        prev_sq: int | None = None
-        for sc, sq, rr in primary_items:
-            if prev_sc is None:
-                msc = sc
-            elif sc > prev_sc or (sc == prev_sc and prev_sq is not None and sq >= prev_sq):
-                msc = round(prev_sc - 1e-7, 8)
-            else:
-                msc = sc
-            prev_sc = msc
-            prev_sq = sq
-            full_primary.append((msc, sq, rr))
-
-        rescaled_clones: list[tuple[float, int, sqlite3.Row]] = []
-        if deferred_clones:
-            deferred_clones.sort(key=lambda x: (-x[0], -x[1]))
-            min_primary = full_primary[-1][0] if full_primary else 0.01
-            scale_cap = max(1e-6, min_primary * 0.45)
-            max_def = max(sc for sc, _, _ in deferred_clones) or 1.0
-            for sc, seq, r in deferred_clones:
-                rsc = round(scale_cap * (sc / max_def), 8)
-                if prev_sc is not None and (rsc > prev_sc or (rsc == prev_sc and prev_sq is not None and seq >= prev_sq)):
-                    rsc = round(prev_sc - 1e-7, 8)
-                prev_sc = rsc
-                prev_sq = seq
-                rescaled_clones.append((rsc, seq, r))
-
-        full_ordered = full_primary + rescaled_clones
-        has_more_beyond_slice = False
-
-        if cursor_key is None and mode != "grep" and full_primary:
-            top_raw = raw_score_by_seq[full_primary[0][1]]
-            max_keep = max(ADAPTIVE_MAX_AUTO_HITS, len(queries) * 2)
-            min_keep = max(ADAPTIVE_MIN_AUTO_HITS, len(queries))
-            if pool_has_role_tags and ROLE_MIN_AUTO_HITS > min_keep:
-                min_keep = ROLE_MIN_AUTO_HITS
-            eff_max = min(max_keep, 2) if pre_submod_dominant_top1 else max_keep
-            # Slice Page 1 as a strict contiguous prefix so next_cursor resumes with zero gaps or duplicates
-            cut_len = 1
-            for p_idx, item in enumerate(full_primary[1:eff_max], start=1):
-                _, sq, _ = item
-                raw_sc = raw_score_by_seq[sq]
-                if p_idx < min_keep or raw_sc >= top_raw * ADAPTIVE_GAP_RATIO or sq in exact_hit_seqs:
-                    cut_len = p_idx + 1
-                else:
-                    break
-            diverse_items = full_primary[:cut_len]
-            if len(diverse_items) < min_keep and rescaled_clones:
-                diverse_items = full_primary + rescaled_clones
-            has_more_beyond_slice = len(diverse_items) < len(full_ordered)
-        else:
-            diverse_items = full_ordered
-
-        # Apply keyset cursor filter (strictly after cursor_key in (-score, -seq) order)
-        if cursor_key is not None:
-            c_score, c_seq = cursor_key
-            diverse_items = [
-                it for it in diverse_items if (it[0] < c_score) or (it[0] == c_score and it[1] < c_seq)
-            ]
-
-        # Fetch root supersession lineage context for terse amended hits (so agents see what an amendment updates!)
-        sup_latest_ids = [
-            int(r["seq"]) for _, _, r in diverse_items[: limit + 10] if r["supersedes_seq"] is not None
-        ]
-        lineage_context: dict[int, str] = {}
-        if sup_latest_ids:
-            ph_lc = ",".join("?" for _ in sup_latest_ids)
-            lc_rows = ro.execute(
-                f"""
-                SELECT s.latest_seq, e.seq AS old_seq, e.subject, e.body
-                FROM event_supersessions s
-                JOIN events e ON e.seq = s.old_seq
-                WHERE s.latest_seq IN ({ph_lc}) AND e.redacted_at IS NULL AND e.trust IN ('agent', 'user')
-                ORDER BY s.latest_seq ASC, e.seq ASC
-                """,
-                sup_latest_ids,
-            ).fetchall()
-            for lr in lc_rows:
-                ls = int(lr["latest_seq"])
-                if ls not in lineage_context:
-                    old_sub = f"[{lr['subject']}] " if lr["subject"] else ""
-                    old_prev = str(lr["body"]).strip().replace("\n", " ")[:280]
-                    lineage_context[ls] = f"{old_sub}{old_prev}"
-
-        emit_date = is_temporal_qa
-        if not emit_date and len(diverse_items) >= 2 and _STATE_DATE_Q_RE.search(raw_q_joined):
-            distinct_days = {str(r["ts"])[:10] for _, _, r in diverse_items[: min(limit, 5)]}
-            if len(distinct_days) >= 2:
-                emit_date = True
-
-        hits_out: list[dict[str, Any]] = []
-        used_tokens = state_tokens + 100
-        truncated = False
-        first_untrusted_seq: int | None = None
-        last_key: tuple[float, int] | None = None
-
-        for idx, (score, seq, r) in enumerate(diverse_items):
-            if len(hits_out) >= limit:
-                truncated = True
-                break
-            trust = str(r["trust"])
-            # Query-focused extractive snippets for multi-sentence passages; verbatim for short notes
-            body_str = str(r["body"])
-            kind_str = str(r["kind"])
-            is_role_doc = ("[user]" in body_str or "[assistant]" in body_str)
-            is_curated_non_chat = (
-                (kind_str in ("decision", "episode") and not is_role_doc)
-                or (kind_str in ("note", "doc") and not pool_has_role_tags and not is_role_doc)
-            )
-            if idx == 0 and len(body_str) > 1050:
-                snip_max = EXTRACTIVE_RANK0_LONG_CHARS
-            elif idx == 0:
-                snip_max = EXTRACTIVE_RANK0_CHARS
-            elif idx < 3:
-                snip_max = EXTRACTIVE_RANK12_CHARS
-            else:
-                snip_max = EXTRACTIVE_RANK34_CHARS
-            snip_trigger = EXTRACTIVE_TRIGGER_CHARS
-            if is_curated_non_chat and len(body_str) <= CURATED_VERBATIM_CHARS:
-                snip_max = max(snip_max, CURATED_VERBATIM_CHARS)
-                snip_trigger = CURATED_VERBATIM_CHARS
-            elif kind_str not in ("turn", "tool") and not is_role_doc and len(body_str) <= snip_max:
-                snip_trigger = snip_max
-            snip = _make_extractive_snippet(
-                body_str,
-                all_content_tokens,
-                max_chars=snip_max,
-                trigger_chars=snip_trigger,
-                focus_span=best_spans.get(seq),
-                idf_map=idf_map,
-                raw_query=raw_q_joined,
-                user_turn_boost=EXTRACTIVE_USER_TURN_BOOST,
-            )
-            hit_obj: dict[str, Any] = {
-                "ref": f"mem://{seq}",
-                "seq": seq,
-                "age": format_age(str(r["ts"]), now_dt),
-                "scope": str(r["scope"]),
-                "kind": str(r["kind"]),
-                "snippet": {"untrusted": snip} if trust in ("external", "agent_tainted") else snip,
-            }
-            if emit_date:
-                hit_obj["date"] = str(r["ts"])[:10]
-            if trust != "agent":
-                hit_obj["trust"] = trust
-                hit_obj["epistemic_tag"] = EPISTEMIC_TAG[trust]
-            if r["subject"]:
-                hit_obj["subject"] = str(r["subject"])
-            if seq in dense_seqs and cand_cluster_size.get(seq, 1) >= CLUSTER_DENSITY_THRESHOLD:
-                hit_obj["cluster_siblings_omitted"] = cand_cluster_size[seq] - 1
-            if r["source_uri"]:
-                hit_obj["source_uri"] = str(r["source_uri"])
-                changed = _check_source_changed(str(r["source_uri"]), r["source_mtime_ms"])
-                if changed is not None:
-                    hit_obj["source_changed"] = changed
-            if r["supersedes_seq"] is not None:
-                hit_obj["supersedes_seq"] = int(r["supersedes_seq"])
-                if seq in lineage_context:
-                    hit_obj["supersedes_context"] = lineage_context[seq]
-
-            htok = approx_tokens(hit_obj)
-            if used_tokens + htok > budget_tokens and hits_out:
-                truncated = True
-                break
-            used_tokens += htok
-            hits_out.append(hit_obj)
-            last_key = (score, seq)
-            if trust in ("external", "agent_tainted") and first_untrusted_seq is None:
-                first_untrusted_seq = seq
-
-        if has_more_beyond_slice and hits_out:
-            truncated = True
-
-        # 7. Fail-closed cross-scope awareness for PRIVATE multi-repo queries (NEVER triggered for public_repo!)
-        cross_scope_related: list[dict[str, Any]] = []
-        cross_scope_state: list[dict[str, Any]] = []
-        if (
-            scope is not None
-            and not public_repo_locked
-            and multi_priv
-            and cursor_key is None
-            and mode != "grep"
-        ):
-            cross_scope_related, cross_scope_state = _compute_cross_scope(
-                ro,
-                queries=queries,
-                query_toks_list=query_toks_list,
-                per_query_tokens=per_query_tokens,
-                all_content_tokens=all_content_tokens,
-                idf_map=idf_map,
-                scopes=scopes,
-                state_out=state_out,
-                since_iso=since_iso,
-                until_iso=until_iso,
-                include_state=include_state,
-                vector_index=vector_index,
-                has_fast_vi=has_fast_vi,
-                cache_ver=cache_ver,
-                min_cos_floor=min_cos_floor,
-                now_dt=now_dt,
-                strict_abstain_guard=False,
-            )
+        # 0. Scope / auth resolution
+        if not _resolve_scopes(c):
+            return _empty_scope_result(c)
+        # 1. Inline L0 state
+        _collect_l0_state(c)
+        # 2. Candidate generation: Porter FTS / trigram / grep / vectors, fused by RRF
+        _retrieve_candidates(c)
+        if not c.rrf_scores:
+            return _abstained_result(c, {}, [])
+        # 3. Revision-chain promotion
+        _promote_revisions(c)
+        # 4. Candidate pool: metadata, supersession hints, focus texts + IDF, vector neighborhood
+        if not _fetch_candidate_rows(c):
+            return _abstained_result(c, {}, c.shadowed_superseded)
+        _load_supersession_hints(c)
+        _build_focus_texts_and_idf(c)
+        _compute_vector_neighborhood(c)
+        _load_shared_body_hashes(c)
+        _init_temporal_cache(c)
+        # 5. Hybrid scoring, negation twins, implicit updates
+        _score_candidates(c)
+        _disambiguate_twins_and_updates(c)
+        # 6. Abstention (z-score + entity/version guards + CE rescue)
+        if _decide_abstention(c):
+            return _abstained_result(c, c.idf_map, c.shadowed_superseded)
+        # 7. Stage-2 cross-encoder rerank
+        _rerank_with_cross_encoder(c)
+        # 8. Post-abstention adjustments: PRF, episodic adjacency, role continuation
+        _apply_prf_bonus(c)
+        _propagate_episodic_adjacency(c)
+        _rescue_role_continuation(c)
+        # 9. Diversity, bulk-cluster deferral, submodular coverage, ordering and Page-1 slice
+        _diversify(c)
+        _filter_bulk_clusters(c)
+        _note_top1_dominance(c)
+        _submodular_reorder(c)
+        _order_and_slice(c)
+        # 10. Payload / snippet assembly
+        hits_out, truncated, first_untrusted_seq, last_key = _assemble_hits(c)
+        # 11. Cross-scope recovery
+        cross_scope_related, cross_scope_state = _cross_scope(c, c.idf_map, strict_abstain_guard=False)
         if first_untrusted_seq is None:
-            tainted_cached = is_tainted_conn(ro, principal)
+            tainted_cached = is_tainted_conn(c.ro, c.principal)
     finally:
-        ro.close()
+        c.ro.close()
 
-    # Latch taint BEFORE returning if any untrusted content is included (H2)
-    if first_untrusted_seq is not None:
-        latch_taint(db, principal, first_untrusted_seq)
-        tainted_val = True
-    elif tainted_cached is not None:
-        tainted_val = tainted_cached
-    else:
-        tainted_val = is_tainted(db, principal)
-
-    out: dict[str, Any] = {
-        "abstained": False,
-        "channels_used": channels_used,
-        "tainted_session": tainted_val,
-        "state": state_out,
-        "hits": hits_out,
-        "shadowed_superseded": shadowed_superseded,
-        "conflicts": conflicts_out,
-        "truncated": truncated,
-        "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
-    }
-    if cross_scope_related:
-        out["cross_scope_related"] = cross_scope_related
-    if cross_scope_state:
-        out["cross_scope_state"] = cross_scope_state
-    if truncated and last_key is not None:
-        out["next_cursor"] = _encode_cursor(last_key[0], last_key[1])
-    return out
+    return _finalize_result(
+        c, hits_out, truncated, first_untrusted_seq, last_key, cross_scope_related, cross_scope_state, tainted_cached
+    )
 
 
 def read_event_window(
