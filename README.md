@@ -8,6 +8,8 @@ A local, zero-LLM memory daemon for coding agents, a workspace memory-audit skil
 
 ## Headline results (memd 0.2.9, untouched held-out splits)
 
+0.2.10 restructures the code only (long functions split into named stages); its search and read output is byte-identical to 0.2.9 on the determinism checks, so these scores stand.
+
 Tuning was done on DEV splits only; each release was evaluated once on held-out data. The QA column uses a fixed 114-question held-out set answered by `gemini-4-neon` (high effort) reading memd's results.
 
 | Measure | memd 0.2.6 | **memd 0.2.9** |
