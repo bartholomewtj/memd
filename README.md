@@ -29,6 +29,8 @@ Against other systems (memd 0.2.5, same harness): on the 5-suite held-out compos
 
 Negative results are reported too: a Round 4 candidate lifted LoCoMo but regressed LongMemEval-S and was rejected, and 0.2.8's QA gain over 0.2.7 was not significant (p = 0.375). See [`docs/study-archive/INDEX.md`](docs/study-archive/INDEX.md) and the [v2.5 → v2.9 progress report](docs/study-archive/2026-12-13_v2.8-to-v2.9-zero-model-hillclimb/V2.5_TO_V2.9_PROGRESS_REPORT.html).
 
+Write-up: [Tuning search for a coding-agent memory](https://bartholomewtj.github.io/posts/tuning-memd-retrieval.html) covers what moved these numbers, what it cost and how far other projects' published scores can be compared.
+
 ## Quick start
 
 Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/).
